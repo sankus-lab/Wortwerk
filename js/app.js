@@ -10,7 +10,7 @@
   /* ---------- Einstellungen (nur Bequemlichkeit, kein Manuskript) ---------- */
   const PREF_KEY = 'wortwerk-prefs';
   const prefs = Object.assign({ mode: 'auto', fs: 19, lh: 1.7, measure: 38, dim: false, typewriter: false, sessionGoal: 0,
-    side: true, cmds: true, fillers: true, repeats: true, keepRaw: false, voice: '', rate: 1, last: {}, kiMode: 'vorschlaege', dictKiMode: 'formatieren', dictAuto: true, kiConsent: false }, (() => {
+    side: true, cmds: true, fillers: true, repeats: true, keepRaw: false, voice: '', rate: 1, last: {}, kiMode: 'vorschlaege', dictKiMode: 'formatieren', dictAuto: true, kiConsent: false, lekRolle: 'korrektor', lekInt: 'behutsam' }, (() => {
     try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch (e) { return {}; }
   })());
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { } };
@@ -1091,6 +1091,291 @@
     });
   }
 
+  /* ---------- Gemeinsamer KI-Aufruf (Zeitlimit, unvollständige Antwort) ---------- */
+  async function kiCall(prompt, signal, ms) {
+    let timer;
+    try {
+      const res = await Promise.race([
+        st.sample(prompt, { signal, modelTier: 'default' }),
+        new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('Zeitüberschreitung'), { code: 'timeout' })), ms || 120000); })
+      ]);
+      if (res.truncated) throw Object.assign(new Error('Antwort unvollständig'), { code: 'truncated' });
+      return res.text;
+    } finally { clearTimeout(timer); }
+  }
+  function kiError(e, added) {
+    if (e.name === 'AbortError' || e.code === 'aborted') return 'Abgebrochen.';
+    if (e.code === 'not_granted') { st.sample = null; return 'Die KI wurde in Claude nicht freigegeben. Wortwerk funktioniert ohne sie weiter.'; }
+    if (e.code === 'rate_limited') return 'Gerade zu viele Anfragen. Bitte in einer Minute noch einmal.';
+    if (e.code === 'timeout') return 'Die KI hat nicht rechtzeitig geantwortet. Dein Text ist unverändert; versuche es mit einem kürzeren Abschnitt.';
+    if (e.code === 'truncated') return 'Die Antwort der KI war unvollständig. Bitte einen kürzeren Abschnitt wählen.';
+    return 'Die Auswertung konnte nicht abgeschlossen werden' + (added ? '; bisherige Ergebnisse bleiben stehen.' : '. Dein Text ist unverändert.');
+  }
+  /* Vor dem Senden: persönliche Daten Dritter im Text? Der Autor entscheidet. */
+  async function privacyCheck(text) {
+    const f = LEK.findPersonalData(text);
+    if (!f.length) return true;
+    const arten = [...new Set(f.map(x => x.art))];
+    const node = document.createElement('div');
+    node.innerHTML = '<p>Der gewählte Text enthält vermutlich: <b>' + esc(arten.join(', ')) + '</b>.</p><ul class="plist">' + f.slice(0, 5).map(x => '<li>' + esc(x.text) + '</li>').join('') + '</ul><p>Diese Angaben würden mit an Claude geschickt. Im Buch selbst solltest du sie vor der Veröffentlichung ohnehin prüfen.</p>';
+    return (await dialog({ title: 'Persönliche Daten im Text', node, okText: 'Trotzdem senden', cancelText: 'Abbrechen' })) !== false;
+  }
+
+  /* ---------- Lektorat: sieben Rollen ---------- */
+  const LEK = window.WWLek;
+  const lk = { items: [], fazit: [], texte: null, busy: false, abort: null, progress: '', cid: null, rolle: null, dropped: 0 };
+  const SCHWERE = { fehler: 'Fehler', empfehlung: 'Empfehlung', hinweis: 'Hinweis' };
+
+  async function memoryContext(text) {
+    const mem = await st.store.listMemory(st.pid).catch(() => []);
+    const sums = st.meta.order.filter(id => id !== st.cid).map(id => st.chapters.get(id)).filter(c => c && c.summary).map(c => ({ title: c.title, summary: c.summary }));
+    return LEK.selectContext(mem, text, sums, 8000);
+  }
+
+  async function runLektorat(roleId, scope) {
+    if (!st.cid) return;
+    if (!st.sample) { toast('Das Lektorat ist hier nicht verfügbar. Es funktioniert in der Claude-App, wenn du angemeldet bist.'); return; }
+    if (lk.busy || rv.busy) { toast('Eine Prüfung läuft bereits.'); return; }
+    let els = scope === 'kapitel' ? [...editor.children].filter(b => b.tagName !== 'HR') : selectedBlocks();
+    els = els.filter(e => blockText(e).trim());
+    if (!els.length) { toast('Setze den Cursor in einen Absatz, markiere Text oder wähle «Ganzes Kapitel».'); return; }
+    if (!(await kiConsent())) return;
+    const all = els.map(blockText).join('\n\n');
+    if (!(await privacyCheck(all))) return;
+    const role = LEK.rolle(roleId);
+    lk.items = []; lk.fazit = []; lk.texte = null; lk.dropped = 0; lk.cid = st.cid; lk.rolle = role.id;
+    const blocks = els.map(el => { const id = 'b' + Math.random().toString(36).slice(2, 7); const blk = { id, els: [el] }; return { id, text: blockText(el), blk }; });
+    const batches = KI.batchBlocks(blocks, 9000);
+    const ctx = await memoryContext(all);
+    const stil = st.meta.stil && st.meta.stil.text || '';
+    lk.busy = true; lk.abort = new AbortController();
+    openAside('lektorat');
+    let failed = null;
+    try {
+      for (let bi = 0; bi < batches.length; bi++) {
+        lk.progress = role.name + ' liest ' + (batches.length > 1 ? 'Teil ' + (bi + 1) + ' von ' + batches.length : els.length === 1 ? 'den Absatz' : els.length + ' Absätze') + ' …';
+        renderAside();
+        const text = await kiCall(LEK.buildRolePrompt(role.id, { blocks: batches[bi], intensitaet: prefs.lekInt, stil, gedaechtnis: ctx.gedaechtnis, uebersicht: ctx.uebersicht }), lk.abort.signal, 180000);
+        const ans = LEK.parseRoleAnswer(text, batches[bi]);
+        lk.dropped += ans.dropped.length;
+        for (const f of ans.befunde) {
+          const src = batches[bi].find(x => x.id === f.id);
+          if (blockText(src.blk.els[0]) !== src.text) continue; // inzwischen weitergeschrieben
+          lk.items.push(Object.assign(f, { blk: src.blk, status: 'offen', key: Math.random().toString(36).slice(2), klasse: f.neu ? KI.classifyChange(f.alt, f.neu) : null, rolle: role.id }));
+        }
+        if (ans.fazit) lk.fazit.push(ans.fazit);
+        if (ans.texte) lk.texte = ans.texte;
+      }
+    } catch (e) { failed = e; } finally { lk.busy = false; lk.abort = null; lk.progress = ''; }
+    if (failed) toast(kiError(failed, lk.items.length));
+    else toast(lk.items.length ? lk.items.length + ' Befunde. Nichts wurde verändert; du entscheidest.' : 'Keine konkreten Befunde.');
+    renderAside();
+  }
+
+  function renderLektorat(body) {
+    if (lk.cid !== st.cid && !lk.busy) { lk.items = []; lk.fazit = []; lk.texte = null; lk.cid = st.cid; }
+    const sel = prefs.lekRolle;
+    const open = lk.items.filter(i => i.status === 'offen'), done = lk.items.filter(i => i.status !== 'offen');
+    const diffHtml = it => KI.diffWords(it.alt, it.neu).map(d => d.t === 'gleich' ? esc(d.s) : '<' + (d.t === 'weg' ? 'del' : 'ins') + '>' + esc(d.s).replace(/\n\n/g, '¶<br>') + '</' + (d.t === 'weg' ? 'del' : 'ins') + '>').join('');
+    const card = it => `<li class="rc ${it.schwere} ${it.status === 'übernommen' ? 'done' : ''} ${it.status === 'veraltet' ? 'stale' : ''}" data-k="${it.key}">
+        <div class="rd">${it.neu ? diffHtml(it) : '<q>' + esc(it.alt) + '</q>'}</div>
+        <div class="rg">${esc(it.grund)}</div>
+        <div class="rm"><span class="kl">${esc(SCHWERE[it.schwere])}${it.kategorie ? ' · ' + esc(it.kategorie) : ''}${it.klasse === 'inhalt' ? ' · Inhalt' : ''}</span>
+        ${it.status === 'offen' ? (it.neu ? '<button class="btn primary" data-a="ok">Annehmen</button><button class="btn" data-a="no">Ablehnen</button>' : '<button class="btn" data-a="show">Zur Stelle</button><button class="btn" data-a="erledigt">Erledigt</button>')
+          : it.status === 'übernommen' ? '<button class="btn" data-a="undo">Rückgängig</button>' : it.status === 'erledigt' ? '<span class="kl">erledigt</span>' : '<span class="kl">Stelle verändert</span>'}</div></li>`;
+    const t = lk.texte;
+    body.innerHTML = `<p class="hint">Wähle eine Lektoratsrolle. Jede Rolle nennt konkrete Stellen. Nichts wird automatisch geändert. Mitgeschickt werden nur der gewählte Text, die dazu passenden Einträge aus dem Buchgedächtnis und Kurzfassungen der anderen Kapitel.</p>
+      <div class="roles" id="lkRoles">${LEK.ROLLEN.map(r => `<button data-r="${r.id}" aria-pressed="${sel === r.id}"><b>${esc(r.name)}</b><span>${esc(r.kurz)}</span></button>`).join('')}</div>
+      <label class="field"><span>Bearbeitungsintensität</span><select id="lkInt">${Object.keys(LEK.INTENSITAET).map(k => `<option value="${k}" ${prefs.lekInt === k ? 'selected' : ''}>${esc({ technisch: 'Nur technische Korrektur', behutsam: 'Behutsame Verbesserung', professionell: 'Professionelles Lektorat', literarisch: 'Literarische Überarbeitung' }[k])}</option>`).join('')}</select></label>
+      <div class="row"><button class="btn primary" id="lkSel" ${lk.busy ? 'disabled' : ''}>Absatz oder Auswahl</button><button class="btn" id="lkAll" ${lk.busy ? 'disabled' : ''}>Ganzes Kapitel</button></div>
+      ${lk.busy ? `<p class="check">${esc(lk.progress)} <button class="link" id="lkStop">Abbrechen</button></p>` : ''}
+      ${lk.fazit.length ? '<h4>Einschätzung · ' + esc(LEK.rolle(lk.rolle).name) + '</h4><div class="fazit">' + lk.fazit.map(f => '<p>' + esc(f) + '</p>').join('') + '</div>' : ''}
+      ${t ? `<h4>Textvorschläge</h4><div class="texte">${t.klappentext ? '<h5>Klappentext (Entwurf)</h5><p>' + esc(t.klappentext) + '</p>' : ''}${t.beschreibung ? '<h5>Buchbeschreibung</h5><p>' + esc(t.beschreibung) + '</p>' : ''}${t.titel.length ? '<h5>Titelideen</h5><ul>' + t.titel.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : ''}<div class="row"><button class="btn" id="lkKeep">In die Gedankenablage</button></div></div>` : ''}
+      ${open.length ? `<h4>Offen (${open.length})</h4><ul class="rlist">${open.map(card).join('')}</ul>` : ''}
+      ${done.length ? `<h4>Bearbeitet (${done.length})</h4><ul class="rlist">${done.map(card).join('')}</ul>` : ''}
+      ${!lk.busy && !lk.items.length && !lk.fazit.length ? '<p class="hint">Tipp: Beginne mit dem Korrektor, dann Sprache, zuletzt Struktur und Testleser. Der Sensibilitätslektor lohnt sich bei Kapiteln über Familie, Sucht und Dritte.</p>' : ''}
+      ${lk.dropped ? '<p class="hint">' + lk.dropped + ' Befunde ohne wörtlich auffindbare Stelle wurden verworfen.</p>' : ''}`;
+    $('#lkRoles').onclick = e => { const b = e.target.closest('[data-r]'); if (b) { prefs.lekRolle = b.dataset.r; savePrefs(); renderAside(); } };
+    $('#lkInt').onchange = e => { prefs.lekInt = e.target.value; savePrefs(); };
+    $('#lkSel').addEventListener('mousedown', e => e.preventDefault());
+    $('#lkSel').onclick = () => runLektorat(prefs.lekRolle, 'auswahl');
+    $('#lkAll').onclick = () => runLektorat(prefs.lekRolle, 'kapitel');
+    if ($('#lkStop')) $('#lkStop').onclick = () => lk.abort && lk.abort.abort();
+    if ($('#lkKeep')) $('#lkKeep').onclick = async () => {
+      await st.store.addNote(st.pid, ['Textvorschläge (KI-Entwurf, ' + LEK.rolle(lk.rolle).name + ')', t.klappentext && 'Klappentext: ' + t.klappentext, t.beschreibung && 'Beschreibung: ' + t.beschreibung, t.titel.length && 'Titelideen: ' + t.titel.join(' · ')].filter(Boolean).join('\n\n'));
+      toast('In der Gedankenablage abgelegt.');
+    };
+    body.querySelectorAll('.rlist').forEach(ul => ul.onclick = async e => {
+      const li = e.target.closest('[data-k]'); if (!li) return;
+      const it = lk.items.find(i => i.key === li.dataset.k); if (!it) return;
+      const a = e.target.dataset.a;
+      if (a === 'ok') { await ensureSnapshot(); if (!applyItem(it)) toast('Diese Stelle wurde inzwischen verändert; der Vorschlag passt nicht mehr.'); markDirty(); renderAside(); }
+      else if (a === 'no') { lk.items = lk.items.filter(i => i !== it); renderAside(); }
+      else if (a === 'erledigt') { it.status = 'erledigt'; renderAside(); }
+      else if (a === 'undo') { if (!revertItem(it)) toast('Nicht mehr direkt möglich, weil du dort weitergeschrieben hast. Der Stand davor liegt in den Versionen.'); else markDirty(); renderAside(); }
+      else if (it.status !== 'veraltet') showItem(it);
+    });
+  }
+
+  /* ---------- Buchgedächtnis ---------- */
+  const gm = { busy: false, abort: null, progress: '', filter: 'alle', status: 'alle', q: '', view: 'eintraege', open: null };
+
+  async function analyseChapters(ids) {
+    if (!st.sample) { toast('Die Analyse ist hier nicht verfügbar. Sie funktioniert in der Claude-App, wenn du angemeldet bist.'); return; }
+    if (gm.busy) return;
+    if (!(await kiConsent())) return;
+    await flush();
+    gm.busy = true; gm.abort = new AbortController();
+    let neu = 0, akt = 0, verw = 0, done = 0, failed = null;
+    try {
+      for (let i = 0; i < ids.length; i++) {
+        const cid = ids[i];
+        const r = await st.store.loadChapter(cid);
+        const text = C.htmlToText(r.html || '').trim();
+        if (!text) continue;
+        if (ids.length > 1 && r.header.summaryHash === r.header.hash) continue; // unverändert seit letzter Analyse
+        gm.progress = 'Analysiere «' + r.header.title + '»' + (ids.length > 1 ? ' (' + (i + 1) + ' von ' + ids.length + ')' : '') + ' …';
+        renderAside();
+        const mem = await st.store.listMemory(st.pid);
+        const known = mem.filter(e => e.art === 'person' || e.art === 'ort').map(e => e.name).slice(0, 150);
+        const parts = C.splitChunks(text, 24000), sums = [];
+        let extracted = [];
+        for (const part of parts) {
+          const d = LEK.extractJson(await kiCall(LEK.buildMemoryPrompt(r.header.title, part, known), gm.abort.signal, 180000));
+          if (d.zusammenfassung) sums.push(String(d.zusammenfassung).replace(/ß/g, 'ss').slice(0, 1500));
+          if (Array.isArray(d.eintraege)) extracted = extracted.concat(d.eintraege);
+        }
+        const res = LEK.mergeMemory(mem, extracted, { cid, text });
+        for (const e of res.neu.concat(res.aktualisiert)) await st.store.saveMemory(st.pid, e);
+        neu += res.neu.length; akt += res.aktualisiert.length; verw += res.verworfen.length;
+        const h = await st.store.updateChapter(cid, { summary: sums.join(' '), summaryHash: r.header.hash, summaryTs: Date.now() });
+        st.chapters.set(cid, h); done++;
+      }
+    } catch (e) { failed = e; } finally { gm.busy = false; gm.abort = null; gm.progress = ''; }
+    if (failed) toast(kiError(failed, done));
+    else toast(done ? neu + ' neue Einträge, ' + akt + ' ergänzt' + (verw ? ', ' + verw + ' ohne Beleg verworfen' : '') + '. Neue Einträge sind als KI-Vermutung markiert.' : 'Alle Kapitel sind bereits analysiert.');
+    renderAside();
+  }
+
+  async function editMemory(e) {
+    const isNew = !e;
+    e = e || { art: 'person', name: '', beschreibung: '', datum: '', aliases: [], status: 'autor', quelle: 'autor', kapitel: [], belege: [] };
+    const node = document.createElement('div'); node.className = 'mform';
+    node.innerHTML = `<label class="field"><span>Art</span><select name="art">${Object.entries(LEK.ARTEN).map(([k, l]) => `<option value="${k}" ${e.art === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label class="field"><span>Name oder Titel</span><input name="name" value="${esc(e.name)}"></label>
+      <label class="field"><span>Andere Bezeichnungen (mit Komma getrennt, z. B. «mein Bruder»)</span><input name="aliases" value="${esc((e.aliases || []).join(', '))}"></label>
+      <label class="field"><span>Zeitangabe (z. B. «Sommer 1998», «mit 17»)</span><input name="datum" value="${esc(e.datum || '')}"></label>
+      <label class="field"><span>Beschreibung</span><textarea class="area" name="beschreibung">${esc(e.beschreibung || '')}</textarea></label>
+      <label class="field"><span>Status</span><select name="status">${Object.entries(LEK.STATUS).map(([k, l]) => `<option value="${k}" ${e.status === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      ${(e.belege || []).length ? '<h5>Belegstellen im Text</h5><ul class="plist">' + e.belege.map(b => '<li>«' + esc(b.text) + '» <span class="k">' + esc((st.chapters.get(b.cid) || {}).title || '') + '</span></li>').join('') + '</ul>' : ''}`;
+    const ok = await dialog({ title: isNew ? 'Eintrag hinzufügen' : 'Eintrag bearbeiten', node, okText: 'Speichern' });
+    if (ok === false) return;
+    const f = n => node.querySelector('[name=' + n + ']').value.trim();
+    if (!f('name')) { toast('Ein Name ist nötig.'); return; }
+    const changed = f('beschreibung') !== (e.beschreibung || '') || f('name') !== e.name || f('datum') !== (e.datum || '');
+    let status = f('status');
+    if (changed && status === 'vermutung') status = 'bestaetigt'; // vom Autor überarbeitet
+    await st.store.saveMemory(st.pid, Object.assign({}, e, { art: f('art'), name: f('name').replace(/ß/g, 'ss'), aliases: f('aliases').split(',').map(s => s.trim()).filter(Boolean),
+      datum: f('datum'), jahr: LEK.sortYear(f('datum'), st.meta.geburtsjahr), beschreibung: f('beschreibung'), status, quelle: isNew ? 'autor' : e.quelle }));
+    renderAside();
+  }
+
+  async function renderGedaechtnis(body, stillHere) {
+    const mem = await st.store.listMemory(st.pid).catch(() => []);
+    if (!stillHere()) return;
+    const tabs = [['eintraege', 'Einträge'], ['chronik', 'Chronik'], ['kapitel', 'Kapitel'], ['stimme', 'Stimme']];
+    const head = `<p class="hint">Was Wortwerk über dein Buch weiss. Alles ist sichtbar, prüfbar und änderbar. <b>KI-Vermutungen</b> sind erst bestätigt, wenn du sie bestätigst. Nur passende Einträge werden bei Prüfungen mitgeschickt.</p>
+      <div class="row"><button class="btn primary" id="gmThis" ${gm.busy || !st.cid ? 'disabled' : ''}>Dieses Kapitel analysieren</button><button class="btn" id="gmAll" ${gm.busy ? 'disabled' : ''}>Alle geänderten Kapitel</button></div>
+      ${gm.busy ? `<p class="check">${esc(gm.progress || 'Vorbereitung …')} <button class="link" id="gmStop">Abbrechen</button></p>` : ''}
+      <div class="seg seg4" id="gmView">${tabs.map(([k, l]) => `<button data-v="${k}" aria-pressed="${gm.view === k}">${l}</button>`).join('')}</div>`;
+    let main = '';
+    const badge = e => `<span class="badge ${e.status}">${esc(LEK.STATUS[e.status] || e.status)}</span>`;
+    if (gm.view === 'eintraege') {
+      const q = LEK.norm(gm.q);
+      const list = mem.filter(e => (gm.filter === 'alle' || e.art === gm.filter) && (gm.status === 'alle' || e.status === gm.status) && (!q || LEK.norm([e.name, ...(e.aliases || []), e.beschreibung].join(' ')).includes(q)));
+      const groups = Object.keys(LEK.ARTEN).map(a => [a, list.filter(e => e.art === a).sort((x, y) => x.name.localeCompare(y.name, 'de'))]).filter(g => g[1].length);
+      const counts = Object.keys(LEK.STATUS).map(s => [s, mem.filter(e => e.status === s).length]);
+      main = `<div class="gfilter"><input id="gmQ" placeholder="Suchen …" value="${esc(gm.q)}"><select id="gmArt"><option value="alle">Alle Arten</option>${Object.entries(LEK.ARTEN).map(([k, l]) => `<option value="${k}" ${gm.filter === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+        <select id="gmSt"><option value="alle">Jeder Status</option>${counts.map(([k, n]) => `<option value="${k}" ${gm.status === k ? 'selected' : ''}>${esc(LEK.STATUS[k])} (${n})</option>`).join('')}</select></div>
+        <div class="row"><button class="btn" id="gmAdd">Eintrag hinzufügen</button>${counts[2][1] ? `<button class="btn" id="gmConfAll" title="Alle sichtbaren KI-Vermutungen als bestätigt markieren">Sichtbare bestätigen</button>` : ''}</div>
+        ${groups.length ? groups.map(([a, es]) => `<h4>${esc(LEK.ARTEN[a])} (${es.length})</h4><ul class="mlist">${es.map(e => `<li data-id="${esc(e.id)}" class="${gm.open === e.id ? 'open' : ''}">
+          <div class="mh"><b>${esc(e.name)}</b>${e.datum ? ' <span class="k">' + esc(e.datum) + '</span>' : ''} ${badge(e)}</div>
+          ${e.beschreibung ? '<div class="mb">' + esc(e.beschreibung) + '</div>' : ''}
+          ${gm.open === e.id && (e.belege || []).length ? '<ul class="plist">' + e.belege.map(b => '<li>«' + esc(b.text) + '» <button class="link" data-a="go" data-cid="' + esc(b.cid) + '" data-t="' + esc(b.text) + '">' + esc((st.chapters.get(b.cid) || {}).title || 'Kapitel') + '</button></li>').join('') + '</ul>' : ''}
+          <div class="acts"><span class="k">${(e.kapitel || []).length ? (e.kapitel || []).length + ' Kap.' : ''}</span>${(e.belege || []).length ? `<button class="link" data-a="belege">${gm.open === e.id ? 'Belege zu' : 'Belege'}</button>` : ''}${e.status === 'vermutung' || e.status === 'ungeklaert' ? '<button class="link" data-a="ok">Bestätigen</button>' : ''}<button class="link" data-a="edit">Bearbeiten</button><button class="link" data-a="del">Löschen</button></div></li>`).join('')}</ul>`).join('')
+          : '<p class="hint">' + (mem.length ? 'Keine Einträge für diesen Filter.' : 'Noch leer. Lass ein Kapitel analysieren oder füge selbst Personen, Orte und Ereignisse hinzu.') + '</p>'}`;
+    }
+    if (gm.view === 'chronik') {
+      const ev = mem.filter(e => e.art === 'ereignis').map(e => Object.assign({}, e, { y: e.jahr != null ? e.jahr : LEK.sortYear(e.datum, st.meta.geburtsjahr) }));
+      const dated = ev.filter(e => e.y != null).sort((a, b) => a.y - b.y), undated = ev.filter(e => e.y == null);
+      main = `<label class="field"><span>Geburtsjahr (für Angaben wie «mit 17»; bleibt nur hier gespeichert)</span><input type="number" id="gmBirth" min="1900" max="2030" value="${esc(st.meta.geburtsjahr || '')}"></label>
+        ${dated.length ? '<ol class="chron">' + dated.map(e => `<li><span class="y">${esc(e.datum)}</span><span><b>${esc(e.name)}</b> ${badge(e)}${e.beschreibung ? '<br>' + esc(e.beschreibung) : ''}</span></li>`).join('') + '</ol>' : '<p class="hint">Noch keine datierten Ereignisse.</p>'}
+        ${undated.length ? '<h4>Ohne Zeitangabe</h4><ul class="vlist">' + undated.map(e => '<li><span>' + esc(e.name) + '</span>' + badge(e) + '</li>').join('') + '</ul>' : ''}`;
+    }
+    if (gm.view === 'kapitel') {
+      main = '<ol class="chsum">' + st.meta.order.map(id => { const c = st.chapters.get(id) || {}; const stale = c.summary && c.summaryHash !== c.hash;
+        return `<li><b>${esc(c.title || '')}</b>${c.summary ? (stale ? ' <span class="badge ungeklaert">seit Analyse verändert</span>' : '') + '<p>' + esc(c.summary) + '</p>' : '<p class="k">Noch nicht analysiert.</p>'}</li>`; }).join('') + '</ol>';
+    }
+    if (gm.view === 'stimme') {
+      const s = st.meta.stil || {};
+      const text = st.cid ? C.htmlToText(editor.innerHTML) : '';
+      const m = s.metrics || (text.trim() ? LEK.styleMetrics(text) : null);
+      main = `<p class="hint">Das Stilprofil hilft der KI, deine Stimme zu bewahren statt sie zu glätten. Du kannst es jederzeit selbst umschreiben.</p>
+        ${m ? `<h5>${s.metrics ? 'Messwerte des ganzen Manuskripts' : 'Messwerte dieses Kapitels'}</h5><dl class="metrics"><dt>Ø Satzlänge</dt><dd>${m.satzlaenge} Wörter</dd><dt>Sätze</dt><dd>${m.saetze}, davon ${m.kurzeSaetze} kurz (≤ 6 Wörter) und ${m.langeSaetze} lang (≥ 30)</dd><dt>Dialoganteil</dt><dd>${m.dialoganteil} %</dd><dt>Ich-Formen</dt><dd>${m.ichAnteil} % der Wörter</dd><dt>Häufige Wörter</dt><dd>${esc((m.haeufig || []).slice(0, 8).join(', '))}</dd></dl>` : ''}
+        <label class="field"><span>Stilprofil${s.ts ? ' · zuletzt ' + esc(relTime(s.ts)) : ''}</span><textarea class="area" id="gmStil" placeholder="Z. B.: Kurze, direkte Sätze. Ich-Perspektive im Präteritum. Nüchterner Ton, Humor in Nebensätzen …">${esc(s.text || '')}</textarea></label>
+        <div class="row"><button class="btn primary" id="gmStilSave">Speichern</button><button class="btn" id="gmStilKi" ${gm.busy ? 'disabled' : ''}>Aus dem Manuskript ableiten (KI)</button></div>`;
+    }
+    body.innerHTML = head + main;
+    $('#gmView').onclick = e => { const v = e.target.closest('[data-v]'); if (v) { gm.view = v.dataset.v; renderAside(); } };
+    $('#gmThis').onclick = () => analyseChapters([st.cid]);
+    $('#gmAll').onclick = () => analyseChapters(st.meta.order.slice());
+    if ($('#gmStop')) $('#gmStop').onclick = () => gm.abort && gm.abort.abort();
+    if (gm.view === 'eintraege') {
+      let qt = 0;
+      $('#gmQ').oninput = e => { clearTimeout(qt); qt = setTimeout(() => { gm.q = e.target.value; renderAside().then(() => { const i = $('#gmQ'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 250); };
+      $('#gmArt').onchange = e => { gm.filter = e.target.value; renderAside(); };
+      $('#gmSt').onchange = e => { gm.status = e.target.value; renderAside(); };
+      $('#gmAdd').onclick = () => editMemory(null);
+      if ($('#gmConfAll')) $('#gmConfAll').onclick = async () => {
+        const vis = [...body.querySelectorAll('.mlist li')].map(li => mem.find(x => x.id === li.dataset.id)).filter(e => e && e.status === 'vermutung');
+        if (!vis.length) return;
+        if (await dialog({ title: vis.length + ' Vermutungen bestätigen?', text: 'Bestätige nur, was du selbst geprüft hast. Bestätigte Einträge gelten bei künftigen Prüfungen als Fakten.', okText: 'Bestätigen' }) === false) return;
+        for (const e of vis) await st.store.saveMemory(st.pid, Object.assign({}, e, { status: 'bestaetigt' }));
+        renderAside();
+      };
+      body.querySelectorAll('.mlist').forEach(ul => ul.onclick = async ev => {
+        const a = ev.target.dataset.a; if (!a) return;
+        const e = mem.find(x => x.id === ev.target.closest('li[data-id]').dataset.id); if (!e) return;
+        if (a === 'edit') editMemory(e);
+        if (a === 'ok') { await st.store.saveMemory(st.pid, Object.assign({}, e, { status: 'bestaetigt' })); renderAside(); }
+        if (a === 'belege') { gm.open = gm.open === e.id ? null : e.id; renderAside(); }
+        if (a === 'go') { const cid = ev.target.dataset.cid, t = ev.target.dataset.t; if (cid !== st.cid) await openChapter(cid); const els = [...editor.children]; const blk = { els }; const hit = findInBlock(blk, t, 0); if (hit) showItem({ blk, alt: t, start: hit.i, status: 'offen', neu: '' }); else toast('Die Stelle steht so nicht mehr im Kapitel.'); }
+        if (a === 'del') { await st.store.deleteMemory(e.id); renderAside(); toast('Eintrag gelöscht.', 'Rückgängig', async () => { await st.store.saveMemory(st.pid, e); renderAside(); }); }
+      });
+    }
+    if (gm.view === 'chronik') $('#gmBirth').onchange = async e => { const y = +e.target.value || null; st.meta = await st.store.updateProject(st.pid, { geburtsjahr: y }); renderAside(); };
+    if (gm.view === 'stimme') {
+      $('#gmStilSave').onclick = async () => { st.meta = await st.store.updateProject(st.pid, { stil: Object.assign({}, st.meta.stil, { text: $('#gmStil').value.trim(), ts: Date.now() }) }); toast('Stilprofil gespeichert.'); };
+      $('#gmStilKi').onclick = async () => {
+        if (!st.sample) { toast('Die KI ist hier nicht verfügbar.'); return; }
+        if (!(await kiConsent())) return;
+        await flush();
+        const samples = [], all = [];
+        for (const id of st.meta.order) { const r = await st.store.loadChapter(id); const t = C.htmlToText(r.html || '').trim(); if (t) { all.push(t); if (samples.length < 4) samples.push(t.slice(0, 2500)); } }
+        if (!samples.length) { toast('Noch kein Text vorhanden.'); return; }
+        const metrics = LEK.styleMetrics(all.join('\n\n'));
+        gm.busy = true; gm.progress = 'Stimme wird beschrieben …'; gm.abort = new AbortController(); renderAside();
+        try {
+          const txt = (await kiCall(LEK.buildStylePrompt(samples, metrics), gm.abort.signal)).replace(/ß/g, 'ss').trim();
+          gm.busy = false;
+          if (await dialog({ title: 'Vorschlag für dein Stilprofil', text: txt, okText: 'Übernehmen', cancelText: 'Verwerfen' }) !== false)
+            st.meta = await st.store.updateProject(st.pid, { stil: { text: txt, metrics, ts: Date.now(), quelle: 'ki' } });
+        } catch (e) { toast(kiError(e)); } finally { gm.busy = false; gm.abort = null; gm.progress = ''; }
+        renderAside();
+      };
+    }
+  }
+
   /* ---------- Seitenpanel ---------- */
   function openAside(tab) {
     st.asideTab = tab;
@@ -1110,6 +1395,8 @@
     const token = (st.asideToken = (st.asideToken || 0) + 1);
     const stillHere = () => token === st.asideToken && st.asideTab === tab;
     if (tab === 'pruefen') { renderReview(body); return; }
+    if (tab === 'lektorat') { renderLektorat(body); return; }
+    if (tab === 'gedaechtnis') { await renderGedaechtnis(body, stillHere); return; }
     if (tab === 'gedanken') {
       const notes = await st.store.listNotes(st.pid).catch(() => []);
       if (!stillHere()) return;
@@ -1291,6 +1578,10 @@
     ['Absatz oder Auswahl prüfen (KI)', '⌘⇧P', () => runCheck('auswahl')],
     ['Ganzes Kapitel prüfen (KI)', '', () => runCheck('kapitel')],
     ['Änderungen und Vorschläge', '', () => openAside('pruefen')],
+    ['Lektorat (sieben Rollen)', '⌘⇧K', () => openAside('lektorat')],
+    ['Buchgedächtnis', '⌘⇧M', () => openAside('gedaechtnis')],
+    ['Chronologie', '', () => { gm.view = 'chronik'; openAside('gedaechtnis'); }],
+    ['Dieses Kapitel ins Buchgedächtnis aufnehmen (KI)', '', () => analyseChapters([st.cid])],
     ['Schweizer Typografie anwenden', '', applyTypography],
     ['Neues Kapitel', '⌘⇧N', () => addChapter()],
     ['Kapitel umbenennen', '', () => st.cid && renameChapter(st.cid)],
@@ -1359,6 +1650,8 @@
     if (mod && e.shiftKey && k === 'r') { e.preventDefault(); st.reading ? stopReading() : startReading(true); return; }
     if (mod && e.shiftKey && k === 'l') { e.preventDefault(); toggleSide(); return; }
     if (mod && e.shiftKey && k === 'p') { e.preventDefault(); runCheck('auswahl'); return; }
+    if (mod && e.shiftKey && k === 'k') { e.preventDefault(); openAside('lektorat'); return; }
+    if (mod && e.shiftKey && k === 'm') { e.preventDefault(); openAside('gedaechtnis'); return; }
     if (mod && e.shiftKey && k === 'e') { e.preventDefault(); st.asideTab ? closeAside() : openAside('gedanken'); return; }
     if (mod && e.shiftKey && k === 'n') { e.preventDefault(); addChapter(); return; }
     if (mod && e.shiftKey && e.key === 'Enter') { e.preventDefault(); commands.scene(); return; }

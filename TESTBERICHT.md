@@ -55,3 +55,32 @@ Oberfläche (`node tests/ui.e2e.js`): 19 von 19, zehnmal hintereinander.
 - In der echten Claude-Umgebung ist geprüft: Prüfen-Knopf, Einwilligung, Start der Anfrage. Eine echte KI-Antwort
   ist im Testsystem nicht verfügbar; die Qualität der echten Vorschläge ist deshalb noch nicht geprüft.
 - Diktat mit echtem Mikrofon und automatische Aufbereitung danach: nur auf dem Mac prüfbar.
+
+# Testbericht Phase 3 (4. Dezember 2026): Lektorat und Buchgedächtnis
+
+## Durchgeführt und bestanden
+Automatisiert: 37 von 37 (neu `tests/lektorat.test.js`, Gedächtnis-Test in `tests/store.test.js`)
+- Alle sieben Rollen; jeder Prompt enthält das Verbot, Ereignisse, Erinnerungen, Dialoge oder Personen zu erfinden.
+- Befunde ohne wörtlich auffindbare Textstelle werden verworfen; eine falsche Block-Angabe wird korrigiert, wenn die Stelle anderswo steht.
+- Gedächtnis: Einträge nur mit wörtlichem Beleg aus dem Kapitel; neue Einträge sind «KI-Vermutung», Fragen «Ungeklärt»;
+  Angaben des Autors werden nie überschrieben.
+- Ungefähre Zeitangaben («Winter 2003», «80er-Jahre», «mit 17» plus Geburtsjahr) werden sortierbar.
+- Kontextauswahl: nur im Text erwähnte Personen und Orte, Autorenangaben zuerst, Grössenbudget eingehalten.
+- Erkennung persönlicher Daten: E-Mail, Schweizer Telefonnummer, Strassenadresse, AHV-Nummer, IBAN.
+- Gedächtnis und Stilprofil sind in der Projektdatei enthalten und werden beim Import übernommen.
+
+Browser mit KI-Attrappe (`node tests/lektorat.e2e.js`): 24 von 24
+- Lektorat: Annehmen, Rückgängig, Hinweise ohne Ersatz («Zur Stelle», «Erledigt»), Fazit; nichts wird automatisch geändert.
+- Publikationslektor: Klappentext, Beschreibung, Titelideen; Ablage in der Gedankenablage.
+- Text mit Telefonnummer: Warnung vor dem Senden; «Abbrechen» sendet nachweislich nichts.
+- Gedächtnis: Analyse, erfundene Person ohne Beleg verworfen, Bestätigen, Bearbeiten, eigener Eintrag, Chronologie,
+  Kapitelzusammenfassung, Stilprofil, alles nach Neuladen vorhanden.
+- Das Lektorat bekommt die passenden Gedächtniseinträge mit, nicht erwähnte bleiben weg.
+
+Regression: `ui.e2e.js` 19 von 19, `ki.e2e.js` 18 von 18.
+
+## Nicht getestet
+- Qualität echter KI-Antworten (im Testsystem gibt es keine echte KI). Die Sicherungen (wörtliche Stelle, Beleg, kein
+  automatisches Übernehmen) greifen unabhängig davon, wie gut die Antworten sind.
+- Analyse sehr langer Kapitel mit der echten KI (Aufteilung in Teile zu 24 000 Zeichen ist programmiert, aber nur mit der Attrappe geprüft).
+- Die Erkennung persönlicher Daten findet typische Muster, nicht jede Angabe. Sie ersetzt keine eigene Durchsicht.
