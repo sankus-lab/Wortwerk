@@ -117,3 +117,41 @@ Browser (`node tests/satz.e2e.js`): 16 von 16
 - Ausdruck auf Papier und Öffnen in Acrobat auf dem Mac.
 - PDF-Erzeugung eines sehr grossen Buches im Browser (gemessen nur in Node: 800 Seiten in 6 Sekunden).
 - Optischer Randausgleich, Ligaturen und Kapitälchen sind nicht umgesetzt.
+
+# Phase 5: Umschlag, Buchprüfung, EPUB und Word (2026-12-04)
+
+## Durchgeführt und bestanden
+Automatisiert (`node --test tests/`): 57 von 57, davon neu 7 in `tests/cover.test.js`, 2 in `tests/export.test.js`, 2 in `tests/pruefung.test.js`, 1 in `tests/store.test.js`
+- ISBN: Prüfziffer, Umrechnung ISBN-10 → ISBN-13, verständliche Fehlermeldungen.
+- Strichcode EAN-13: Bitfolge mit einem unabhängigen Leser (Breitentabelle nach GS1) zurückgelesen; zusätzlich wird der Strichcode
+  aus dem mit 1200 dpi gerasterten Druck-PDF Pixel für Pixel abgetastet und ergibt wieder 9783161484100.
+- Gesamtumschlag: Breite = 2 × Beschnitt + 2 × Buchbreite + Rücken; Flächen lückenlos bis in den Beschnitt; Text im Sicherheitsabstand;
+  Rückentitel gedreht und innerhalb des Rückens; TrimBox und BleedBox korrekt gesetzt; mit und ohne Schnittmarken.
+- Hinweise: fehlende Rückenbreite, Rücken unter 6 mm (ohne Text), ungültige ISBN, zu langer Klappentext, zu geringe Bildauflösung, zu langer Titel.
+- EPUB 3: mimetype zuerst und unkomprimiert, Pflichtdateien, Manifest und Spine stimmig, alle XML-Dateien wohlgeformt (xmllint).
+- DOCX: mit python-docx geöffnet, Formatvorlagen vorhanden; mit LibreOffice in PDF umgewandelt.
+- Buchprüfung: Aufbau, Typografie, Wortdoppelungen (gebündelt), unpaarige «», Namensvarianten, persönliche Daten, offene Gedächtnisfragen.
+- Bilder: Import vergibt neue Kennungen und lässt die Bilder des Originalbuches unberührt.
+
+Browser (`node tests/phase5.e2e.js`): 41 von 41
+- Buchprüfung findet die eingebauten Fehler, «Zeigen» öffnet das richtige Kapitel und markiert genau die Stelle,
+  «Typografie korrigieren» zeigt vorher die Änderungen, sichert eine Version und ändert keine Wörter.
+- Word- und EPUB-Export; EPUB nur mit Umschlagbild, wenn ein Umschlag gestaltet wurde; die Druck-ISBN steht nicht im E-Book.
+- Umschlag: Schriften geladen, ISBN-Prüfung sofort sichtbar, Bild hochladen, Palette, Rückenschätzung aus dem Buchsatz,
+  Druck-PDF 270 × 211 mm (125 × 205, Rücken 14, Beschnitt 3), E-Book-Bild als echtes JPEG mit 1600 × 2624 Pixel.
+- Nach Neuladen alles erhalten; Projektdatei enthält Umschlag und Bild; Import zeigt das Bild im neuen Buch.
+- Alle früheren Browser-Tests weiterhin grün: ui 19, ki 18, lektorat 24, satz 16 (gesamt 118 von 118).
+
+## Gefunden und behoben
+- Die Kontextzeile der Buchprüfung trug dieselbe CSS-Klasse wie das Kontextmenü und überdeckte die Knöpfe (vom Browser-Test gefunden).
+- Beim Farbband lief das Band über den Rücken; der Autorenname dort war unlesbar. Der Rücken bleibt jetzt einfarbig.
+- Beim Import hätten Bilder mit gleicher Kennung die Bilder des Originalbuches überschreiben können. Jetzt neue Kennungen.
+
+## Nicht getestet, ehrlich festgehalten
+- **epubcheck (offizieller EPUB-Prüfer) nicht ausgeführt**: Das Herunterladen wurde zweimal von der automatischen Berechtigungsprüfung
+  dieser Arbeitsumgebung blockiert. Stattdessen eigene Strukturprüfungen und xmllint. Ebenso blockiert: ein zweiter, unabhängiger
+  Strichcode-Leser (zxing-cpp); ersetzt durch den eigenen Leser auf dem gerasterten PDF.
+- Druckerei-Tauglichkeit des Umschlags: RGB, kein PDF/X, kein CMYK, kein Farbprofil. Die Rückenbreite muss von der Druckerei kommen.
+- Scannen des gedruckten Strichcodes mit einem echten Scanner.
+- E-Book auf echten Lesegeräten (Apple Books, Tolino, Kindle-Umwandlung).
+- Öffnen der Word-Datei in Microsoft Word auf dem Mac (geprüft nur mit LibreOffice und python-docx).

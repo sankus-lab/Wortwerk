@@ -401,6 +401,33 @@
   };
   Store.prototype.deleteMemory = function (id) { return this.del('m_' + id); };
 
+  /* ----- Bilder (z. B. Umschlag), als Data-URL in Teilen gespeichert ----- */
+
+  Store.prototype.saveAsset = async function (pid, data, meta) {
+    const id = (meta && meta.id) || C.uid('a');
+    const prefix = 'ap_' + id + '_' + Date.now().toString(36);
+    const chunks = C.splitChunks(String(data));
+    for (let i = 0; i < chunks.length; i++) await this._retry(() => this.set(prefix + '_' + i, { type: 'part', of: prefix, pid, i, data: chunks[i] }));
+    const old = await this.get('a_' + id);
+    const h = Object.assign({}, meta || {}, { type: 'asset', k: 'a:' + pid, id, pid, partPrefix: prefix, parts: chunks.length, hash: C.hash(String(data)), size: String(data).length, updated: Date.now() });
+    await this.set('a_' + id, h); // Commit
+    if (old && old.partPrefix !== prefix) await this._dropParts(old);
+    return h;
+  };
+  Store.prototype.loadAsset = async function (id) {
+    const h = await this.get('a_' + id);
+    if (!h) return null;
+    const r = await this._readContent(h);
+    return r.ok ? { meta: h, data: r.html } : null;
+  };
+  Store.prototype.listAssets = async function (pid) {
+    return (await this.query('k', 'a:' + pid)).filter(r => r.data.type === 'asset').map(r => r.data);
+  };
+  Store.prototype.deleteAsset = async function (id) {
+    const h = await this.get('a_' + id);
+    if (h) { await this.del('a_' + id); await this._dropParts(h); }
+  };
+
   /* ----- Journal und Wiederherstellung nach Absturz ----- */
 
   Store.prototype.journalWrite = function (cid, pid, html, baseRev) {
@@ -470,7 +497,9 @@
     }
     const notes = await this.listNotes(pid);
     const memory = await this.listMemory(pid);
-    return C.buildProjectFile(m, chapters, notes, memory);
+    const assets = [];
+    for (const a of await this.listAssets(pid)) { const r = await this.loadAsset(a.id); if (r) assets.push({ id: a.id, name: a.name || '', mime: a.mime || '', data: r.data }); }
+    return C.buildProjectFile(m, chapters, notes, memory, assets);
   };
 
   Store.prototype.importProject = async function (text) {
@@ -480,7 +509,11 @@
       chapters: project.chapters, notes: project.notes
     });
     const extra = {};
-    ['stil', 'satz', 'geburtsjahr'].forEach(k => { if (project.meta[k]) extra[k] = project.meta[k]; });
+    ['stil', 'satz', 'geburtsjahr', 'cover'].forEach(k => { if (project.meta[k]) extra[k] = JSON.parse(JSON.stringify(project.meta[k])); });
+    // Bilder bekommen neue Kennungen, damit ein Import nie die Bilder eines bestehenden Buches berührt
+    const idMap = {};
+    for (const a of (project.assets || [])) if (a && a.id && typeof a.data === 'string') idMap[a.id] = (await this.saveAsset(meta.id, a.data, { name: a.name, mime: a.mime })).id;
+    if (extra.cover && extra.cover.bild) extra.cover.bild = idMap[extra.cover.bild] || null;
     if (Object.keys(extra).length) Object.assign(meta, await this.updateProject(meta.id, extra));
     for (const e of (project.memory || [])) { const c = Object.assign({}, e); delete c.id; delete c.pid; await this.saveMemory(meta.id, c); }
     return { meta, warnings };

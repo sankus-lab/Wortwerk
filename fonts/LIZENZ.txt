@@ -1,2 +1,2 @@
-Literata (Copyright The Literata Project Authors) und EB Garamond (Copyright The EB Garamond Project Authors)
+Literata (Copyright The Literata Project Authors), EB Garamond (Copyright The EB Garamond Project Authors) und Instrument Sans (Copyright The Instrument Sans Project Authors)
 stehen unter der SIL Open Font License 1.1 (https://openfontlicense.org). Einbetten in PDF-Dateien ist erlaubt.

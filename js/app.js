@@ -1397,6 +1397,7 @@
     if (tab === 'pruefen') { renderReview(body); return; }
     if (tab === 'lektorat') { renderLektorat(body); return; }
     if (tab === 'gedaechtnis') { await renderGedaechtnis(body, stillHere); return; }
+    if (tab === 'buchpruefung') { await renderBuchpruefung(body, stillHere); return; }
     if (tab === 'gedanken') {
       const notes = await st.store.listNotes(st.pid).catch(() => []);
       if (!stillHere()) return;
@@ -1459,11 +1460,14 @@
       body.innerHTML = `<h4>Speicherort</h4><p class="hint">${esc(st.storageNote)}</p>${st.lastDailyInfo ? '<p class="hint">' + esc(st.lastDailyInfo) + '</p>' : ''}
         <h4>Export</h4><p class="hint">Die Projektdatei (.wortwerk.json) enthält alles: Kapitel, Notizen, Gedanken, Buchgedächtnis, Satzeinstellungen. Lege sie zusätzlich in iCloud Drive ab, so hast du eine unabhängige Sicherung.</p>
         <div class="row"><button class="btn primary" data-x="wortwerk">Projektdatei</button><button class="btn" data-x="md">Markdown</button><button class="btn" data-x="txt">Text</button><button class="btn" data-x="html">HTML</button></div>
+        <h4>Buch weitergeben</h4><p class="hint">E-Book im Format EPUB 3 (mit Inhaltsverzeichnis, Titelei und, falls gestaltet, Umschlagbild) und ein Word-Dokument mit Formatvorlagen für Lektorat oder Verlag. Angaben wie Widmung und Impressum stammen aus dem Buchsatz.</p>
+        <div class="row"><button class="btn" id="xEpub">E-Book (EPUB)</button><button class="btn" id="xDocx">Word (DOCX)</button></div>
         <h4>Import</h4><p class="hint">Eine Projektdatei (.wortwerk.json oder ältere .wortwerk) wird als neues Buch angelegt, nichts wird überschrieben. Text- und Markdown-Dateien werden als neues Kapitel eingefügt.</p>
         <div class="row"><button class="btn" id="impHere">Datei importieren</button></div>
         <h4>Integrität</h4><div id="integ">${integ ? (integ.ok ? '<p class="check">Alle ' + integ.chapters + ' Kapitel geprüft: in Ordnung.</p>' : integ.problems.map(p => '<p class="check bad">' + esc((p.title ? '«' + p.title + '»: ' : '') + p.reason) + '</p>').join('')) : '<p class="hint">Noch nicht geprüft.</p>'}</div>
         <div class="row"><button class="btn" id="integRun">Jetzt prüfen</button>${integ && integ.problems.some(p => p.fix === 'order' || /Reihenfolge/.test(p.reason)) ? '<button class="btn" id="integFix">Reihenfolge reparieren</button>' : ''}</div>`;
       body.querySelectorAll('[data-x]').forEach(b => b.onclick = () => exportAs(b.dataset.x));
+      $('#xEpub').onclick = () => exportBook('epub'); $('#xDocx').onclick = () => exportBook('docx');
       $('#impHere').onclick = () => pickFile('chapter');
       $('#integRun').onclick = async () => { await flush(); $('#integ').innerHTML = '<p class="hint">Wird geprüft …</p>'; st.integrity = await st.store.checkIntegrity(st.pid); renderAside(); };
       const fx = $('#integFix'); if (fx) fx.onclick = async () => { await st.store.repairOrder(st.pid); await reloadChapterList(); st.integrity = await st.store.checkIntegrity(st.pid); renderAside(); };
@@ -1583,7 +1587,8 @@
   const SATZ = window.WWSatz;
   const S_FEAT = SATZ.FEATURES;
   const sz = { libs: null, fonts: {}, env: {}, layout: null, book: null, busy: false, timer: 0, obs: null, dirtyText: true };
-  const FONTFILES = { literata: 'Literata', garamond: 'EBGaramond' };
+  const FONTFILES = { literata: 'Literata', garamond: 'EBGaramond', instrument: 'InstrumentSans' };
+  const SANSFILES = { r: '400-normal', i: '400-normal', b: '600-normal', bi: '600-normal' }; // Instrument Sans hat keine Kursive
   const STYLES = { r: '400-normal', i: '400-italic', b: '600-normal', bi: '600-italic' };
   const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Programmteil konnte nicht geladen werden: ' + src)); document.head.append(s); });
 
@@ -1601,7 +1606,7 @@
     const libs = await satzLibs();
     const bytes = {}, kit = {};
     for (const [k, f] of Object.entries(STYLES)) {
-      const res = await fetch('fonts/' + FONTFILES[family] + '-' + f + '.ttf');
+      const res = await fetch('fonts/' + FONTFILES[family] + '-' + (family === 'instrument' ? SANSFILES[k] : f) + '.ttf');
       if (!res.ok) throw new Error('Schrift konnte nicht geladen werden.');
       bytes[k] = new Uint8Array(await res.arrayBuffer());
       kit[k] = libs.fontkit.create(bytes[k]);
@@ -1630,6 +1635,7 @@
 
   async function openSatz() {
     if (!st.pid) return;
+    $('#cover').classList.add('hidden');
     $('#satz').classList.remove('hidden');
     $('#studio').classList.add('hidden');
     sz.dirtyText = true;
@@ -1770,6 +1776,282 @@
   $('#satzZoom').oninput = e => { prefs.satzZoom = +e.target.value; savePrefs(); $('#satzPages').style.setProperty('--pw', prefs.satzZoom + 'px'); };
   $('#satzFrame').onchange = e => { prefs.satzRahmen = e.target.checked; savePrefs(); renderSatzPages(); };
 
+  /* ---------- Export als E-Book (EPUB 3) und Word (DOCX) ---------- */
+  async function zipLib() { if (!window.fflate) await loadScript('vendor/fflate.min.js'); return window.fflate; }
+  const fileBase = () => (st.meta.title || 'Buch').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 80) || 'Buch';
+  async function bookForExport() {
+    await flush();
+    const s = satzSettings(), chapters = [];
+    for (const id of st.meta.order) { const r = await st.store.loadChapter(id); chapters.push({ title: r.header.title, html: r.html || '' }); }
+    return { title: st.meta.title, subtitle: st.meta.subtitle, author: st.meta.author, lang: 'de-CH', year: s.jahr, impressum: s.impressumText, widmung: s.widmung, font: SATZ.SCHRIFTEN[s.schrift], chapters, isbn: s.isbn };
+  }
+  async function exportBook(kind) {
+    if (!st.pid) return;
+    try {
+      const book = await bookForExport(), fz = await zipLib();
+      let bytes, name, mime, extra = '';
+      if (kind === 'epub') {
+        delete book.isbn; // Die ISBN im Buchsatz gilt für die Druckausgabe; ein E-Book braucht eine eigene.
+        if (st.meta.cover) { try { const blob = await coverJpeg(); if (blob) { book.cover = { bytes: new Uint8Array(await blob.arrayBuffer()), type: 'image/jpeg' }; extra = ' mit Umschlagbild'; } } catch (e) { extra = ' ohne Umschlagbild (konnte nicht gezeichnet werden)'; } }
+        bytes = E_X.buildEpub(book, fz, new Date()); name = fileBase() + '.epub'; mime = 'application/epub+zip';
+      } else { bytes = E_X.buildDocx(book, fz, new Date()); name = fileBase() + '.docx'; mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'; }
+      const r = await saveFile(name, new Blob([bytes], { type: mime }));
+      if (r === 'saved' && extra) toast('«' + name + '» wurde übergeben' + extra + '.');
+      if (r === 'failed') dialog({ title: 'Datei erstellt, aber nicht gespeichert', text: 'Diese Ansicht kann keine Dateien speichern. Öffne Wortwerk in der Claude-App oder im Browser und versuche es dort.', cancelText: null });
+    } catch (e) { toast('Export nicht möglich. Dein Text ist unverändert.'); console.warn('Export-Fehler', e && e.name); }
+  }
+  const E_X = window.WWExport;
+
+  /* ---------- Buchprüfung (ohne KI, über das ganze Manuskript) ---------- */
+  const PR = window.WWPruefung;
+  const bp = { res: null, ts: 0, filter: 'alle', busy: false };
+  async function runBuchpruefung() {
+    if (bp.busy) return; bp.busy = true;
+    try {
+      await flush();
+      const chapters = [];
+      for (const id of st.meta.order) { const r = await st.store.loadChapter(id); chapters.push({ id, title: r.header.title, status: r.header.status, text: C.htmlToText(r.html || '') }); }
+      const memory = await st.store.listMemory(st.pid).catch(() => []);
+      bp.res = PR.checkBook(chapters, memory, { findPersonalData: window.WWLek.findPersonalData }); bp.ts = Date.now(); bp.pid = st.pid;
+    } finally { bp.busy = false; }
+  }
+  async function jumpTo(f) {
+    if (!f.cid || !st.meta.order.includes(f.cid)) { toast('Dieses Kapitel gibt es nicht mehr.'); return; }
+    if (st.cid !== f.cid) await openChapter(f.cid);
+    if (!f.stelle) return;
+    const norm = t => t.replace(/\s+/g, ' ');
+    const core = norm(f.kontext || '').replace(/^…|…$/g, ''), at = core.indexOf(norm(f.stelle));
+    const around = at >= 0 ? core.slice(Math.max(0, at - 12), at + f.stelle.length + 12).split(/ {2,}|\n/)[0] : '';
+    let hit = null;
+    for (const el of editor.children) {
+      const t = blockText(el), i = t.indexOf(f.stelle);
+      if (i < 0) continue;
+      if (!hit) hit = { el, i };
+      if (around && norm(t).includes(around)) { hit = { el, i }; break; }
+    }
+    if (!hit) { toast('Diese Stelle wurde inzwischen verändert.'); return; }
+    const r = textRange(hit.el, hit.i, hit.i + f.stelle.length); if (!r) return;
+    if (hasHL) CSS.highlights.set('ki', new Highlight(r)); else { const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+    const top = r.getBoundingClientRect().top - $('#desk').getBoundingClientRect().top;
+    $('#desk').scrollTop += top - $('#desk').clientHeight / 3;
+  }
+  async function renderBuchpruefung(body, stillHere) {
+    const stale = !bp.res || bp.pid !== st.pid;
+    if (stale) { bp.res = null; }
+    const head = '<p class="hint">Prüft das ganze Buch ohne KI: Aufbau, Typografie und Tippfehler-Muster, Schreibweisen von Namen, persönliche Daten Dritter und offene Fragen im Buchgedächtnis. Nichts wird automatisch geändert.</p>' +
+      '<div class="row"><button class="btn primary" id="bpRun">' + (bp.res ? 'Neu prüfen' : 'Ganzes Buch prüfen') + '</button>' + (bp.res ? '<span class="k">Stand: ' + esc(relTime(bp.ts)) + '</span>' : '') + '</div>';
+    if (!bp.res) { body.innerHTML = head; $('#bpRun').onclick = async () => { $('#bpRun').disabled = true; $('#bpRun').textContent = 'Wird geprüft …'; await runBuchpruefung(); if (stillHere()) renderAside(); }; return; }
+    const res = bp.res, cnt = k => res.filter(f => k === 'alle' || f.art === k).length;
+    const sev = { fehler: 0, warnung: 0, hinweis: 0 }; res.forEach(f => sev[f.schwere]++);
+    const arts = Object.keys(PR.ARTEN).filter(k => cnt(k));
+    const list = res.map((f, i) => [f, i]).filter(([f]) => bp.filter === 'alle' || f.art === bp.filter);
+    const title = cid => { const c = st.chapters.get(cid); return c ? c.title : ''; };
+    const ctx = f => { if (!f.kontext) return ''; const at = f.kontext.indexOf(f.stelle); return at < 0 || !f.stelle.trim() ? esc(f.kontext) : esc(f.kontext.slice(0, at)) + '<mark>' + esc(f.stelle) + '</mark>' + esc(f.kontext.slice(at + f.stelle.length)); };
+    const SCH = { fehler: 'Fehler', warnung: 'Prüfen', hinweis: 'Hinweis' };
+    body.innerHTML = head + (res.length ? '<p class="check">' + [sev.fehler && sev.fehler + ' Fehler', sev.warnung && sev.warnung + ' zu prüfen', sev.hinweis && sev.hinweis + ' Hinweise'].filter(Boolean).join(', ') + '.</p>' : '<p class="check">Keine Befunde. Das Buch ist in allen geprüften Punkten in Ordnung.</p>') +
+      (arts.length > 1 ? '<div class="bsum" id="bpF"><button data-f="alle" aria-pressed="' + (bp.filter === 'alle') + '">Alle ' + res.length + '</button>' + arts.map(k => '<button data-f="' + k + '" aria-pressed="' + (bp.filter === k) + '">' + esc(PR.ARTEN[k]) + ' ' + cnt(k) + '</button>').join('') + '</div>' : '') +
+      '<ul class="blist" id="bpL">' + list.slice(0, 300).map(([f, i]) => `<li data-i="${i}"><div><span class="badge ${f.schwere}">${SCH[f.schwere]}</span> ${esc(f.text)}</div>` +
+        (f.kontext ? '<div class="bctx">' + ctx(f) + '</div>' : '') + (f.liste ? '<div class="bctx">' + esc(f.liste.join(', ')) + '</div>' : '') +
+        '<div class="acts">' + (f.cid ? '<span class="k">' + esc(title(f.cid)) + '</span><button class="link" data-a="show">Zeigen</button>' : '') + (f.fix === 'typografie' && f.cid ? '<button class="link" data-a="fix">Typografie in diesem Kapitel korrigieren</button>' : '') + '</div></li>').join('') + '</ul>' +
+      (list.length > 300 ? '<p class="hint">' + (list.length - 300) + ' weitere Befunde. Bitte zuerst die obigen bearbeiten und neu prüfen.</p>' : '');
+    $('#bpRun').onclick = async () => { $('#bpRun').disabled = true; $('#bpRun').textContent = 'Wird geprüft …'; await runBuchpruefung(); if (stillHere()) renderAside(); };
+    const fl = $('#bpF'); if (fl) fl.onclick = e => { const b = e.target.closest('[data-f]'); if (b) { bp.filter = b.dataset.f; renderAside(); } };
+    $('#bpL').onclick = async e => {
+      const a = e.target.dataset.a; if (!a) return;
+      const f = res[+e.target.closest('li').dataset.i];
+      if (a === 'show') jumpTo(f);
+      if (a === 'fix') { if (st.cid !== f.cid) await openChapter(f.cid); await applyTypography(); }
+    };
+  }
+
+  /* ---------- Umschlag ---------- */
+  const CV = window.WWCover;
+  const cv = { img: null, view: 'druck', timer: 0, saveT: 0, scene: null, busy: false };
+  const coverCfg = () => Object.assign(CV.defaults(st.meta), st.meta.cover || {});
+  const coverFmt = () => { const f = SATZ.FORMATE[satzSettings().format]; return { w: f.w, h: f.h, name: f.name }; };
+  const coverFont = cfg => (f, s) => f === 'sans' ? '"WWS-instrument-r", sans-serif' : '"WWS-' + cfg.schrift + '-' + s + '", ' + (cfg.schrift === 'instrument' ? 'sans-serif' : 'serif');
+  async function coverEnv(cfg) {
+    const main = await satzFonts(cfg.schrift), sans = await satzFonts('instrument');
+    return { measure: main.env.measure, sans: (t, s, size) => sans.env.measure(t, 'r', size) };
+  }
+  async function coverImage(cfg) {
+    if (!cfg.bild) return (cv.img = null);
+    if (cv.img && cv.img.id === cfg.bild) return cv.img;
+    const r = await st.store.loadAsset(cfg.bild).catch(() => null);
+    if (!r) { cv.img = null; return null; }
+    const el = new Image(); el.src = r.data;
+    try { await el.decode(); } catch (e) { cv.img = null; return null; }
+    cv.img = { id: cfg.bild, url: r.data, el, iw: el.naturalWidth, ih: el.naturalHeight, name: r.meta.name || '' };
+    return cv.img;
+  }
+  async function openCover() {
+    if (!st.pid) return;
+    closeSatz();
+    $('#cover').classList.remove('hidden'); $('#studio').classList.add('hidden');
+    cv.img = null;
+    renderCoverPanel();
+    await drawCover();
+  }
+  function closeCover() { $('#cover').classList.add('hidden'); $('#studio').classList.remove('hidden'); $('#coverStage').innerHTML = ''; }
+  async function drawCover() {
+    const cfg = coverCfg();
+    $('#coverState').textContent = 'Wird gezeichnet …';
+    try {
+      const [env, img] = [await coverEnv(cfg), await coverImage(cfg)];
+      const fmt = coverFmt();
+      cv.scene = CV.buildScene(cfg, fmt, env, img, cv.view);
+      const stage = $('#coverStage');
+      stage.classList.toggle('ebook', cv.view === 'ebook');
+      stage.innerHTML = CV.toSvg(cv.scene, { image: img && img.url, guides: $('#coverGuides').checked, font: coverFont(cfg) });
+      const druck = cv.view === 'druck' ? CV.buildScene(cfg, fmt, env, img, 'druck') : cv.scene;
+      $('#coverState').textContent = fmt.name + (cfg.ruecken ? ', Rücken ' + String(cfg.ruecken).replace('.', ',') + ' mm' : '');
+      renderCoverReport(druck);
+      $('#coverPdf').disabled = false; $('#coverJpg').disabled = false;
+    } catch (e) { $('#coverState').textContent = 'Umschlag nicht möglich'; $('#coverReport').innerHTML = '<p class="check bad">' + esc(e.message) + '</p>'; }
+  }
+  const scheduleCover = () => { clearTimeout(cv.timer); cv.timer = setTimeout(drawCover, 250); };
+  function saveCover(patch, now) {
+    st.meta.cover = Object.assign(coverCfg(), patch);
+    const write = () => st.store.updateProject(st.pid, { cover: st.meta.cover }).then(m => { st.meta = Object.assign(m, { cover: st.meta.cover }); }).catch(() => toast('Umschlag konnte nicht gesichert werden.'));
+    clearTimeout(cv.saveT);
+    if (now) return write();
+    cv.saveT = setTimeout(write, 600);
+    scheduleCover();
+  }
+  function renderCoverReport(scene) {
+    const items = scene.report.slice().sort((a, b) => ({ bad: 0, info: 1, ok: 2 })[a[0]] - ({ bad: 0, info: 1, ok: 2 })[b[0]]);
+    $('#coverReport').innerHTML = '<h4>Prüfung</h4>' + (items.length ? items.map(([k, t]) => '<p class="check ' + (k === 'bad' ? 'bad' : k === 'info' ? 'info' : '') + '">' + esc(t) + '</p>').join('') : '<p class="check">Keine offenen Punkte.</p>') +
+      '<p class="hint">Das Druck-PDF enthält Vorderseite, Rücken und Rückseite mit Beschnitt, eingebetteten Schriften und gesetzten Formatrahmen (TrimBox, BleedBox). Es ist in RGB angelegt und kein PDF/X; Farbprofil und Umwandlung in CMYK übernimmt Wortwerk nicht. Rückenbreite, Beschnitt und Dateivorgaben müssen von deiner Druckerei kommen; verlange vor dem Druck einen Proof.</p>' +
+      '<p class="hint">Das E-Book-Bild ist ein JPEG mit 1600 Pixel Breite im Seitenverhältnis des Buchformats. Es wird beim EPUB-Export automatisch als Umschlag eingefügt.</p>';
+  }
+  function renderCoverPanel() {
+    const c = coverCfg(), code = CV.isbn(c.isbn);
+    const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+    const rng = (k, l, min, max, step, show) => `<label class="field"><span>${l}: <b>${show(c[k])}</b></span><input type="range" data-k="${k}" data-num data-show="${k}" min="${min}" max="${max}" step="${step}" value="${esc(c[k])}"></label>`;
+    const pct = v => Math.round(v * 100) + ' %';
+    const img = cv.img && cv.img.id === c.bild ? cv.img : null;
+    $('#coverPanel').innerHTML = `
+      <h4>Gestaltung</h4>
+      <label class="field"><span>Vorlage</span><select data-k="vorlage">${Object.entries(CV.VORLAGEN).map(([k, l]) => opt(k, l, c.vorlage)).join('')}</select></label>
+      <div class="swatches" id="cvPal">${CV.PALETTEN.map((p, i) => `<button type="button" data-p="${i}" title="${esc(p.name)}" aria-label="Farben ${esc(p.name)}" style="--a:${p.f1};--b:${p.f2}"></button>`).join('')}</div>
+      <div class="colors"><label>Grundfarbe<input type="color" data-k="f1" value="${esc(c.f1)}"></label><label>Akzent<input type="color" data-k="f2" value="${esc(c.f2)}"></label><label>Schrift<input type="color" data-k="tx" value="${esc(c.tx)}"></label></div>
+      <label class="field"><span>Schrift</span><select data-k="schrift">${Object.entries(CV.SCHRIFTEN).map(([k, l]) => opt(k, l, c.schrift)).join('')}</select></label>
+      <h4>Vorderseite</h4>
+      <label class="field"><span>Titel</span><input data-k="titel" value="${esc(c.titel)}"></label>
+      <label class="field"><span>Untertitel</span><input data-k="untertitel" value="${esc(c.untertitel)}"></label>
+      <label class="field"><span>Autorin oder Autor</span><input data-k="autor" value="${esc(c.autor)}"></label>
+      <p class="hint">Diese Angaben gelten nur für den Umschlag. Buchtitel und Name im Buch änderst du in den Buchangaben.</p>
+      <h4>Bild</h4>
+      ${c.bild ? `<div class="thumb">${img ? `<img src="${esc(img.url)}" alt="">` : ''}<span>${img ? esc(img.name || 'Bild') + '<br>' + img.iw + ' × ' + img.ih + ' Pixel' : 'Bild wird geladen …'}</span></div>` : '<p class="hint">JPEG oder PNG. Grosse Bilder werden auf 3000 Pixel verkleinert und als JPEG im Buch gespeichert; das Original bleibt auf deinem Mac unverändert.</p>'}
+      <div class="row"><button class="btn" id="cvImg">${c.bild ? 'Anderes Bild' : 'Bild wählen'}</button>${c.bild ? '<button class="btn" id="cvImgDel">Bild entfernen</button>' : ''}</div>
+      ${c.bild ? rng('bildX', 'Ausschnitt waagrecht', 0, 1, 0.01, pct) + rng('bildY', 'Ausschnitt senkrecht', 0, 1, 0.01, pct) + rng('bildZoom', 'Vergrösserung', 1, 3, 0.05, v => Math.round(v * 100) + ' %') + (c.vorlage === 'bild' ? rng('abdunkeln', 'Grundfarbe unter dem Titel', 0, 0.9, 0.05, pct) : '') : ''}
+      <h4>Rückseite</h4>
+      <label class="field"><span>Klappentext</span><textarea class="area" data-k="klappentext" rows="6" placeholder="Dein Text für die Rückseite">${esc(c.klappentext)}</textarea></label>
+      <label class="field"><span>Kurzbiografie (optional)</span><textarea class="area" data-k="bio" rows="3">${esc(c.bio)}</textarea></label>
+      <label class="field"><span>ISBN der Druckausgabe</span><input data-k="isbn" value="${esc(c.isbn)}" placeholder="978-…" inputmode="numeric"><span id="cvIsbn" class="${code.ok ? 'ok' : code.leer ? '' : 'bad'}">${code.ok ? 'Gültig. Strichcode wird erzeugt.' : esc(code.error || '')}</span></label>
+      <h4>Druck</h4>
+      <p class="hint">Format: ${esc(coverFmt().name)} (wie im Buchsatz).</p>
+      <div class="two"><label class="field"><span>Rückenbreite (mm)</span><input type="number" data-k="ruecken" data-num min="0" max="120" step="0.1" value="${esc(c.ruecken)}"></label>
+      <label class="field"><span>Beschnitt (mm)</span><input type="number" data-k="beschnitt" data-num min="0" max="10" step="0.5" value="${esc(c.beschnitt)}"></label></div>
+      <div class="row"><button class="btn" id="cvSpine">Rücken schätzen</button></div>
+      <p class="hint" id="cvSpineInfo">Die genaue Rückenbreite hängt von Papier und Bindung ab. Verwende die Angabe deiner Druckerei; die Schätzung ist nur ein Anhaltspunkt für die Gestaltung.</p>
+      <label class="field"><span>Schrift auf dem Rücken</span><select data-k="ruecklauf">${opt('unten-oben', 'Von unten nach oben', c.ruecklauf)}${opt('oben-unten', 'Von oben nach unten', c.ruecklauf)}</select></label>
+      <label class="opt"><input type="checkbox" data-k="schnittmarken" ${c.schnittmarken ? 'checked' : ''}><span>Schnittmarken im PDF</span></label>`;
+    const panel = $('#coverPanel');
+    panel.oninput = panel.onchange = e => {
+      const el = e.target, k = el.dataset.k; if (!k) return;
+      if (e.type === 'input' && (el.tagName === 'SELECT' || el.type === 'checkbox')) return;
+      if (e.type === 'change' && el.type === 'range') return;
+      let v = el.type === 'checkbox' ? el.checked : el.value;
+      if (el.hasAttribute('data-num')) { v = parseFloat(String(v).replace(',', '.')); if (!isFinite(v)) return; if (el.min !== '' && v < +el.min) return; if (el.max !== '' && v > +el.max) return; }
+      saveCover({ [k]: v });
+      if (el.dataset.show) { const b = el.closest('label').querySelector('b'); b.textContent = Math.round(v * 100) + ' %'; }
+      if (k === 'isbn') { const r = CV.isbn(v), out = $('#cvIsbn'); out.className = r.ok ? 'ok' : r.leer ? '' : 'bad'; out.textContent = r.ok ? 'Gültig. Strichcode wird erzeugt.' : (r.error || ''); }
+      if (k === 'vorlage' || k === 'schrift') renderCoverPanel();
+    };
+    $('#cvPal').onclick = e => { const b = e.target.closest('[data-p]'); if (!b) return; const p = CV.PALETTEN[+b.dataset.p]; saveCover({ f1: p.f1, f2: p.f2, tx: p.tx }); renderCoverPanel(); };
+    $('#cvImg').onclick = () => { $('#coverFile').value = ''; $('#coverFile').click(); };
+    const del = $('#cvImgDel'); if (del) del.onclick = async () => {
+      const old = coverCfg().bild;
+      await saveCover({ bild: null }, true); cv.img = null; renderCoverPanel(); drawCover();
+      toast('Bild entfernt.', 'Rückgängig', async () => { await saveCover({ bild: old }, true); renderCoverPanel(); drawCover(); });
+      // Die Bilddatei bleibt gespeichert, damit «Rückgängig» funktioniert; sie wird beim nächsten Bildwechsel aufgeräumt.
+    };
+    $('#cvSpine').onclick = async () => {
+      const info = $('#cvSpineInfo'); info.textContent = 'Seitenzahl wird aus dem Buchsatz ermittelt …';
+      try {
+        let pages = sz.layout && sz.layout.pages.length;
+        if (!pages) { const s = satzSettings(), fonts = await satzFonts(s.schrift); pages = SATZ.layoutBook(await collectBook(), s, fonts.env).pages.length; }
+        const est = CV.schaetzeRuecken(pages);
+        const ok = await dialog({ title: 'Rückenbreite schätzen', text: 'Der Buchsatz ergibt ' + pages + ' Seiten. Bei üblichem 80-g-Werkdruckpapier (Volumen 1,0) und Klebebindung sind das etwa ' + String(est).replace('.', ',') + ' mm. Papier mit mehr Volumen ergibt einen breiteren Rücken. Die verbindliche Breite nennt dir die Druckerei.', okText: 'Schätzung übernehmen' });
+        if (ok !== false) { await saveCover({ ruecken: est }, true); renderCoverPanel(); drawCover(); }
+        else renderCoverPanel();
+      } catch (e) { info.textContent = 'Schätzung nicht möglich: ' + e.message; }
+    };
+    if (c.bild && !img) coverImage(c).then(x => { if (x && !$('#cover').classList.contains('hidden')) renderCoverPanel(); });
+  }
+  $('#coverFile').onchange = async () => {
+    const f = $('#coverFile').files[0]; if (!f) return;
+    if (!/^image\/(jpeg|png)$/.test(f.type)) { toast('Bitte ein JPEG- oder PNG-Bild wählen.'); return; }
+    $('#coverState').textContent = 'Bild wird übernommen …';
+    try {
+      const bmp = await createImageBitmap(f);
+      const k = Math.min(1, 3000 / Math.max(bmp.width, bmp.height));
+      const cvs = document.createElement('canvas'); cvs.width = Math.round(bmp.width * k); cvs.height = Math.round(bmp.height * k);
+      const g = cvs.getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(0, 0, cvs.width, cvs.height); g.drawImage(bmp, 0, 0, cvs.width, cvs.height);
+      const url = cvs.toDataURL('image/jpeg', 0.9);
+      const a = await st.store.saveAsset(st.pid, url, { name: f.name, mime: 'image/jpeg', w: cvs.width, h: cvs.height });
+      const prev = coverCfg().bild;
+      await saveCover({ bild: a.id, bildX: 0.5, bildY: 0.5, bildZoom: 1, vorlage: coverCfg().vorlage === 'klassisch' ? 'bild' : coverCfg().vorlage }, true);
+      // Ältere, nicht mehr verwendete Bilder dieses Buches aufräumen
+      for (const x of await st.store.listAssets(st.pid)) if (x.id !== a.id && x.id !== prev) await st.store.deleteAsset(x.id).catch(() => {});
+      if (prev && prev !== a.id) await st.store.deleteAsset(prev).catch(() => {});
+      cv.img = null; renderCoverPanel(); await drawCover();
+      toast(k < 1 ? 'Bild übernommen und auf ' + cvs.width + ' × ' + cvs.height + ' Pixel verkleinert.' : 'Bild übernommen.');
+    } catch (e) { $('#coverState').textContent = ''; toast('Dieses Bild konnte nicht gelesen werden.'); }
+  };
+  async function coverJpeg() {
+    const cfg = coverCfg(), env = await coverEnv(cfg), img = await coverImage(cfg), fmt = coverFmt();
+    const scene = CV.buildScene(cfg, fmt, env, img, 'ebook');
+    const canvas = CV.toCanvas(scene, document.createElement('canvas'), 1600 / fmt.w, img && img.el, coverFont(cfg));
+    return new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.92));
+  }
+  async function exportCoverJpg() {
+    const btn = $('#coverJpg'); btn.disabled = true;
+    try {
+      const blob = await coverJpeg(); if (!blob) throw new Error('leer');
+      const r = await saveFile(fileBase() + ' – E-Book-Umschlag.jpg', blob);
+      if (r === 'failed') dialog({ title: 'Bild erstellt, aber nicht gespeichert', text: 'Diese Ansicht kann keine Dateien speichern. Öffne Wortwerk in der Claude-App oder im Browser.', cancelText: null });
+    } catch (e) { toast('Das Bild konnte nicht erstellt werden.'); }
+    finally { btn.disabled = false; }
+  }
+  async function exportCoverPdf() {
+    const cfg = coverCfg(), btn = $('#coverPdf');
+    btn.disabled = true;
+    try {
+      const env = await coverEnv(cfg), img = await coverImage(cfg), fmt = coverFmt();
+      const scene = CV.buildScene(cfg, fmt, env, img, 'druck');
+      const bad = scene.report.filter(r => r[0] === 'bad');
+      if (bad.length && await dialog({ title: 'Noch offene Punkte', text: bad.map(r => r[1]).join(' '), okText: 'Trotzdem erstellen' }) === false) return;
+      const libs = await satzLibs(), main = await satzFonts(cfg.schrift), sans = await satzFonts('instrument');
+      const cp = o => ({ r: o.r.slice(0), i: o.i.slice(0), b: o.b.slice(0), bi: o.bi.slice(0) });
+      let image = null;
+      if (img) { const b64 = img.url.slice(img.url.indexOf(',') + 1), bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); image = { bytes: u, type: 'image/jpeg' }; }
+      const bytes = await CV.renderPdf(scene, libs, { main: cp(main.bytes), sans: { r: sans.bytes.r.slice(0) } }, image, { title: st.meta.title, author: st.meta.author, schnittmarken: cfg.schnittmarken });
+      const name = fileBase() + ' – Umschlag ' + Math.round(fmt.w) + 'x' + Math.round(fmt.h) + (cfg.ruecken ? ' Ruecken ' + String(cfg.ruecken).replace('.', ',') + ' mm' : '') + '.pdf';
+      cv.lastPdf = bytes;
+      const r = await saveFile(name, new Blob([bytes], { type: 'application/pdf' }));
+      if (r === 'failed') dialog({ title: 'PDF erstellt, aber nicht gespeichert', text: 'Das PDF (' + Math.round(bytes.length / 1024) + ' KB) wurde erzeugt, aber diese Ansicht kann keine Dateien speichern.', cancelText: null });
+    } catch (e) { toast('Das Umschlag-PDF konnte nicht erstellt werden.'); console.warn('Umschlag-Fehler', e && e.name); }
+    finally { btn.disabled = false; }
+  }
+  $('#coverBtn').onclick = openCover;
+  $('#coverBack').onclick = closeCover;
+  $('#coverPdf').onclick = exportCoverPdf;
+  $('#coverJpg').onclick = exportCoverJpg;
+  $('#coverGuides').onchange = drawCover;
+  $('#coverView').onclick = e => { const b = e.target.closest('[data-v]'); if (!b) return; cv.view = b.dataset.v; $$('#coverView [data-v]').forEach(x => x.setAttribute('aria-pressed', x === b)); drawCover(); };
+
   /* ---------- Befehlspalette ---------- */
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const K = s => mac ? s : s.replace(/⌘/g, 'Strg+').replace(/⇧/g, 'Umschalt+').replace(/⌥/g, 'Alt+');
@@ -1796,6 +2078,10 @@
     ['Gedankenablage', '', () => openAside('gedanken')],
     ['Kapitelnotizen', '', () => openAside('notizen')],
     ['Buchsatz und PDF', '⌘⇧B', openSatz],
+    ['Umschlag gestalten', '⌘⇧U', openCover],
+    ['Buchprüfung (ganzes Buch)', '', () => openAside('buchpruefung')],
+    ['Als E-Book exportieren (EPUB)', '', () => exportBook('epub')],
+    ['Als Word-Datei exportieren (DOCX)', '', () => exportBook('docx')],
     ['Projektdatei exportieren (.wortwerk.json)', '', () => exportAs('wortwerk')],
     ['Als Markdown exportieren', '', () => exportAs('md')],
     ['Integrität prüfen', '', () => openAside('sicherheit')],
@@ -1858,6 +2144,7 @@
     if (mod && e.shiftKey && k === 'p') { e.preventDefault(); runCheck('auswahl'); return; }
     if (mod && e.shiftKey && k === 'k') { e.preventDefault(); openAside('lektorat'); return; }
     if (mod && e.shiftKey && k === 'b') { e.preventDefault(); openSatz(); return; }
+    if (mod && e.shiftKey && k === 'u') { e.preventDefault(); openCover(); return; }
     if (mod && e.shiftKey && k === 'm') { e.preventDefault(); openAside('gedaechtnis'); return; }
     if (mod && e.shiftKey && k === 'e') { e.preventDefault(); st.asideTab ? closeAside() : openAside('gedanken'); return; }
     if (mod && e.shiftKey && k === 'n') { e.preventDefault(); addChapter(); return; }

@@ -320,3 +320,24 @@ test('Buchgedächtnis: speichern, ändern, exportieren, importieren', async () =
   await s.deleteMemory(list[0].id);
   assert.equal((await s.listMemory(p.id)).length, 0);
 });
+
+test('Bilder: grosse Data-URL in Teilen speichern, ersetzen, exportieren, importieren, löschen', async () => {
+  const s = new Store(new MemoryBackend(), new MemoryJournal());
+  const p = await s.createProject({ title: 'Mit Bild' });
+  const big = 'data:image/jpeg;base64,' + 'A'.repeat(350000);
+  const a = await s.saveAsset(p.id, big, { name: 'umschlag.jpg', mime: 'image/jpeg' });
+  assert.ok(a.parts >= 4);
+  assert.equal((await s.loadAsset(a.id)).data, big);
+  const big2 = big.replace(/A{10}$/, 'BBBBBBBBBB');
+  await s.saveAsset(p.id, big2, { id: a.id, name: 'umschlag.jpg', mime: 'image/jpeg' });
+  assert.equal((await s.loadAsset(a.id)).data, big2);
+  const parts = (await s.query('pid', p.id)).filter(r => r.data.type === 'part');
+  assert.equal(parts.length, a.parts, 'alte Teile entfernt');
+  await s.updateProject(p.id, { cover: { bild: a.id, vorlage: 'bild' } });
+  const { meta } = await s.importProject(JSON.stringify(await s.exportProject(p.id)));
+  assert.notEqual(meta.cover.bild, a.id, 'neue Kennung');
+  assert.equal((await s.loadAsset(meta.cover.bild)).data, big2);
+  assert.equal((await s.loadAsset(a.id)).meta.pid, p.id, 'Bild des Originals unberührt');
+  await s.deleteAsset(a.id);
+  assert.equal(await s.loadAsset(a.id), null);
+});

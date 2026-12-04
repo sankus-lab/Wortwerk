@@ -169,13 +169,14 @@
     return p;
   }
 
-  function buildProjectFile(meta, chapters, notes, memory) {
+  function buildProjectFile(meta, chapters, notes, memory, assets) {
     const body = {
       format: FILE_FORMAT, schema: SCHEMA, exported: new Date().toISOString(),
-      meta: { title: meta.title, subtitle: meta.subtitle || '', author: meta.author || '', goal: meta.goal || 0, created: meta.created || null, stil: meta.stil || null, satz: meta.satz || null, geburtsjahr: meta.geburtsjahr || null },
+      meta: { title: meta.title, subtitle: meta.subtitle || '', author: meta.author || '', goal: meta.goal || 0, created: meta.created || null, stil: meta.stil || null, satz: meta.satz || null, geburtsjahr: meta.geburtsjahr || null, cover: meta.cover || null },
       chapters: chapters.map(c => ({ id: c.id, title: c.title, status: c.status || 'entwurf', html: c.html || '', notes: c.notes || '' })),
       notes: (notes || []).map(n => ({ id: n.id, text: n.text, ts: n.ts, done: !!n.done })),
-      memory: (memory || []).map(e => { const c = Object.assign({}, e); delete c.type; delete c.k; delete c.pid; return c; })
+      memory: (memory || []).map(e => { const c = Object.assign({}, e); delete c.type; delete c.k; delete c.pid; return c; }),
+      assets: assets || []
     };
     body.checksum = hash(JSON.stringify(body.chapters) + JSON.stringify(body.meta));
     return body;
