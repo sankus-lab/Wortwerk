@@ -12,10 +12,11 @@
     const col = db.collection('data/users/' + userId);
     return {
       kind: 'konto',
-      async get(k) { const s = await col.doc(k).get(); return s.exists ? s.data() : null; },
+      // Der Konto-Speicher liefert eingefrorene Objekte: immer eine veränderbare Kopie zurückgeben
+      async get(k) { const s = await col.doc(k).get(); return s.exists ? JSON.parse(JSON.stringify(s.data())) : null; },
       async set(k, v) { await col.doc(k).set(v); },
       async del(k) { await col.doc(k).delete(); },
-      async query(f, v) { const s = await col.where(f, '==', v).get(); return s.docs.map(d => ({ id: d.id, data: d.data() })); }
+      async query(f, v) { const s = await col.where(f, '==', v).get(); return s.docs.map(d => ({ id: d.id, data: JSON.parse(JSON.stringify(d.data())) })); }
     };
   }
 

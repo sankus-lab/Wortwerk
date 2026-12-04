@@ -276,3 +276,23 @@ test('Leere Kapitel und viele Kapitel', async () => {
   assert.equal((await s.loadChapter(p.order[299])).html, '');
   assert.ok((await s.checkIntegrity(p.id)).ok);
 });
+
+test('Konto-Speicher mit eingefrorenen Objekten (wie der echte Claude-Speicher)', async () => {
+  const mem = new Map();
+  const deepFreeze = o => { if (o && typeof o === 'object') { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
+  const snap = (id, v) => ({ id, exists: v !== undefined, data: () => deepFreeze(JSON.parse(JSON.stringify(v))) });
+  const fakeDb = { collection: () => ({
+    doc: k => ({ get: async () => snap(k, mem.get(k)), set: async v => { mem.set(k, JSON.parse(JSON.stringify(v))); }, delete: async () => { mem.delete(k); } }),
+    where: (f, op, v) => ({ get: async () => ({ docs: [...mem.entries()].filter(([, d]) => d[f] === v).map(([id, d]) => snap(id, d)) }) })
+  }) };
+  const { DbBackend } = require('../js/store.js');
+  const s = new Store(DbBackend(fakeDb, 'u1'), MemoryJournal(), fast);
+  const p = await s.createProject({ title: 'Eingefroren' });
+  await s.updateProject(p.id, { sample: true });
+  await s.saveChapter(p.order[0], '<p>geht</p>');
+  await s.updateChapter(p.order[0], { title: 'Neu' });
+  await s.snapshot(p.order[0], 'manuell');
+  await s.trashChapter(p.id, p.order[0]);
+  await s.restoreChapter(p.id, p.order[0]);
+  assert.equal((await s.loadChapter(p.order[0])).html, '<p>geht</p>');
+});
