@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wortwerk</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,500;0,7..72,600;1,7..72,400;1,7..72,500&family=Instrument+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<!-- Bibliothek -->
+<section id="library" aria-label="Bibliothek">
+  <div class="lib">
+    <header class="brand">
+      <div>
+        <h1>Wortwerk</h1>
+        <p>Deine Bücher, sicher aufbewahrt.</p>
+      </div>
+      <div class="lib-actions">
+        <button class="btn hidden" id="installApp" type="button">Als Mac-App installieren</button>
+        <button class="btn" id="importBtn" type="button">Importieren</button>
+        <button class="btn primary" id="newBook" type="button">Neues Buch</button>
+      </div>
+    </header>
+    <ul class="books" id="books"><li class="empty">Bibliothek wird geöffnet …</li></ul>
+    <p class="row"><button class="link" id="showTrash" type="button">Papierkorb anzeigen</button></p>
+    <div class="storage-note" id="storageNote"><span class="dot"></span><span>Speicher wird verbunden …</span></div>
+  </div>
+</section>
+
+<!-- Arbeitsfläche -->
+<section id="studio" class="hidden" aria-label="Schreibraum">
+  <div class="top" id="top">
+    <button class="ico" id="toLib" title="Bibliothek" aria-label="Zur Bibliothek"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button class="ico" id="toggleSide" title="Kapitelleiste (⌘⇧L)" aria-label="Kapitelleiste ein/aus"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg></button>
+    <div class="title"><b id="bookTitle"></b><span id="chapterCrumb"></span></div>
+    <div class="status" id="saveStatus" role="status" aria-live="polite"><span class="dot"></span><span>Gesichert</span></div>
+    <span class="sep hide-s"></span>
+    <button class="ico hide-s" data-cmd="bold" title="Fett (⌘B)" aria-label="Fett"><svg viewBox="0 0 24 24"><path d="M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z"/></svg></button>
+    <button class="ico hide-s" data-cmd="italic" title="Kursiv (⌘I)" aria-label="Kursiv"><svg viewBox="0 0 24 24"><path d="M14 5h-4M14 19h-4M13 5l-2 14"/></svg></button>
+    <button class="ico hide-s" data-cmd="h2" title="Zwischentitel (⌥⌘2)" aria-label="Zwischentitel"><svg viewBox="0 0 24 24"><path d="M5 6v12M13 6v12M5 12h8M16 18h4M16 10.5a2 2 0 114 0c0 2-4 3.5-4 7.5"/></svg></button>
+    <button class="ico hide-s" data-cmd="quote" title="Zitat" aria-label="Zitat"><svg viewBox="0 0 24 24"><path d="M6 7v10M10 9h9M10 13h9M10 17h6"/></svg></button>
+    <button class="ico hide-s" data-cmd="scene" title="Szenentrenner (⌘⇧Enter)" aria-label="Szenentrenner"><svg viewBox="0 0 24 24"><path d="M5 12h3M10.5 12h3M16 12h3"/></svg></button>
+    <span class="sep hide-s"></span>
+    <button class="ico" id="dictBtn" title="Diktieren (⌘⇧D)" aria-label="Diktieren"><svg viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21"/></svg></button>
+    <button class="ico" id="readBtn" title="Vorlesen (⌘⇧R)" aria-label="Vorlesen"><svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/></svg></button>
+    <button class="ico" id="findBtn" title="Suchen und Ersetzen (⌘F)" aria-label="Suchen"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button>
+    <button class="ico" id="focusBtn" title="Fokusmodus (⌘⇧F)" aria-label="Fokusmodus"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <button class="ico" id="asideBtn" title="Werkzeuge (⌘⇧E)" aria-label="Werkzeuge"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M15 4.5v15"/></svg></button>
+    <button class="ico" id="palBtn" title="Befehle (⌘K)" aria-label="Befehle"><svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></svg></button>
+  </div>
+
+  <div id="banners"></div>
+
+  <nav class="side" id="side" aria-label="Kapitel">
+    <h3>Kapitel <button class="ico" id="addChapter" title="Neues Kapitel" aria-label="Neues Kapitel"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></h3>
+    <ol class="chapters" id="chapters"></ol>
+    <p class="total" id="totalWords"></p>
+    <div class="side-foot">
+      <button type="button" data-open="gedanken">Gedankenablage</button>
+      <button type="button" data-open="versionen">Versionen</button>
+      <button type="button" data-open="papierkorb">Papierkorb</button>
+      <button type="button" data-open="sicherheit">Sicherung und Export</button>
+      <button type="button" data-open="ansicht">Ansicht</button>
+    </div>
+  </nav>
+
+  <main class="desk" id="desk">
+    <div class="findbar hidden" id="findbar">
+      <input type="text" id="findQ" placeholder="Suchen" aria-label="Suchbegriff">
+      <input type="text" id="findR" placeholder="Ersetzen durch" aria-label="Ersetzen durch">
+      <button class="btn" id="findPrev" aria-label="Vorheriger Treffer">↑</button>
+      <button class="btn" id="findNext" aria-label="Nächster Treffer">↓</button>
+      <button class="btn" id="repOne">Ersetzen</button>
+      <button class="btn" id="repAll">Alle</button>
+      <label><input type="checkbox" id="fCase"> Gross/klein</label>
+      <label><input type="checkbox" id="fWord"> Ganzes Wort</label>
+      <label><input type="checkbox" id="fRe"> Regulärer Ausdruck</label>
+      <span class="cnt" id="findCnt"></span>
+      <button class="ico" id="findClose" aria-label="Suche schliessen"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <article class="sheet" id="sheet">
+      <input class="ch-title" id="chTitle" aria-label="Kapiteltitel" autocomplete="off">
+      <div class="ch-meta">
+        <span id="chWords"></span>
+        <select id="chStatus" aria-label="Status">
+          <option value="entwurf">Entwurf</option><option value="ueberarbeitet">Überarbeitet</option><option value="fertig">Fertig</option>
+        </select>
+      </div>
+      <div id="editor" contenteditable="true" spellcheck="true" lang="de-CH" data-ph="Hier beginnt dein Kapitel …" aria-label="Manuskript"></div>
+    </article>
+  </main>
+
+  <aside class="aside" id="aside" aria-label="Werkzeuge">
+    <div class="tabs" role="tablist" id="tabs">
+      <button role="tab" data-tab="gedanken">Gedanken</button>
+      <button role="tab" data-tab="notizen">Notizen</button>
+      <button role="tab" data-tab="versionen">Versionen</button>
+      <button role="tab" data-tab="sicherheit">Sicherung</button>
+      <button role="tab" data-tab="ansicht">Ansicht</button>
+      <button role="tab" data-tab="papierkorb">Papierkorb</button>
+    </div>
+    <div id="tabBody"></div>
+  </aside>
+</section>
+
+<div class="hotzone hidden" id="hotzone"></div>
+<div class="progress hidden" id="progress"></div>
+<div class="session hidden" id="session"></div>
+<input type="file" id="fileIn" class="hidden" accept=".wortwerk,.json,.txt,.md,text/plain,text/markdown,application/json">
+<div id="layer"></div>
+
+<script src="js/core.js"></script>
+<script src="js/store.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

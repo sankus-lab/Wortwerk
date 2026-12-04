@@ -1,0 +1,1154 @@
+/* Wortwerk – Oberfläche. */
+{
+  'use strict';
+  const C = window.WWCore, S = window.WWStore;
+  const $ = s => document.querySelector(s);
+  const $$ = s => [...document.querySelectorAll(s)];
+  const esc = C.escapeHtml;
+  const layer = $('#layer');
+
+  /* ---------- Einstellungen (nur Bequemlichkeit, kein Manuskript) ---------- */
+  const PREF_KEY = 'wortwerk-prefs';
+  const prefs = Object.assign({ mode: 'auto', fs: 19, lh: 1.7, measure: 38, dim: false, typewriter: false, sessionGoal: 0,
+    side: true, cmds: true, fillers: true, repeats: true, keepRaw: false, voice: '', rate: 1, last: {} }, (() => {
+    try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch (e) { return {}; }
+  })());
+  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { } };
+
+  function applyView() {
+    const root = document.documentElement;
+    let mode = prefs.mode;
+    if (mode === 'auto') {
+      const t = root.getAttribute('data-theme');
+      const dark = t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      mode = dark ? 'dunkel' : 'hell';
+    }
+    if (mode === 'hell') root.removeAttribute('data-mode'); else root.setAttribute('data-mode', mode);
+    root.style.setProperty('--fs', prefs.fs + 'px');
+    root.style.setProperty('--lh', prefs.lh);
+    root.style.setProperty('--measure', prefs.measure + 'em');
+    $('#studio').classList.toggle('dim', !!prefs.dim && st.focus);
+  }
+  new MutationObserver(applyView).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyView);
+
+  /* ---------- Zustand ---------- */
+  const st = {
+    store: null, backendKind: '', dl: null, dict: null, tts: null, desktop: null,
+    pid: null, meta: null, chapters: new Map(), cid: null,
+    dirty: false, saving: false, saveAgain: false, saveTimer: 0, journalTimer: 0, firstDirty: 0, lastAuto: Date.now(), changedSinceAuto: false,
+    focus: false, sessionStart: 0, sessionBase: 0, savedRange: null, find: { hits: [], i: -1 }, reading: null, showTrash: false
+  };
+
+  /* ---------- Kleine Bausteine: Meldung, Dialog ---------- */
+  let toastTimer = 0;
+  function toast(msg, action, fn, ms) {
+    layer.querySelector('.toast')?.remove();
+    const t = document.createElement('div');
+    t.className = 'toast'; t.setAttribute('role', 'status');
+    const span = document.createElement('span'); span.textContent = msg; t.append(span);
+    if (action) { const b = document.createElement('button'); b.textContent = action; b.onclick = () => { t.remove(); fn(); }; t.append(b); }
+    layer.append(t);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.remove(), ms || (action ? 8000 : 3500));
+  }
+
+  /* dialog({title, text, html, input, okText, cancelText, danger, wide}) -> Promise<value|false> */
+  function dialog(o) {
+    return new Promise(res => {
+      const v = document.createElement('div'); v.className = 'veil';
+      const d = document.createElement('div'); d.className = 'dlg'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
+      const h = document.createElement('h3'); h.textContent = o.title; d.append(h);
+      if (o.text) { const p = document.createElement('p'); p.textContent = o.text; d.append(p); }
+      if (o.node) d.append(o.node);
+      let inp = null;
+      if (o.input !== undefined) {
+        inp = document.createElement(o.multiline ? 'textarea' : 'input');
+        inp.className = o.multiline ? 'area' : ''; if (!o.multiline) Object.assign(inp.style, { width: '100%', fontSize: '16px', padding: '9px 10px', border: '1px solid var(--line)', borderRadius: '7px', background: 'var(--paper)' });
+        inp.value = o.input; inp.placeholder = o.placeholder || ''; d.append(inp);
+      }
+      const row = document.createElement('div'); row.className = 'row';
+      const close = val => { v.remove(); document.removeEventListener('keydown', key, true); res(val); };
+      if (o.cancelText !== null) { const c = document.createElement('button'); c.className = 'btn'; c.textContent = o.cancelText || 'Abbrechen'; c.onclick = () => close(false); row.append(c); }
+      const ok = document.createElement('button'); ok.className = 'btn ' + (o.danger ? 'danger' : 'primary'); ok.textContent = o.okText || 'OK';
+      ok.onclick = () => {
+        if (o.require && (!inp || inp.value.trim() !== o.require)) { inp && inp.focus(); return; }
+        close(inp ? inp.value : true);
+      };
+      row.append(ok); d.append(row); v.append(d); layer.append(v);
+      v.addEventListener('mousedown', e => { if (e.target === v) close(false); });
+      const key = e => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); }
+        if (e.key === 'Enter' && (!o.multiline || e.metaKey || e.ctrlKey) && document.activeElement !== row.firstChild) { e.preventDefault(); ok.click(); }
+      };
+      document.addEventListener('keydown', key, true);
+      (inp || ok).focus();
+    });
+  }
+
+  function relTime(ts) {
+    const s = (Date.now() - ts) / 1000;
+    if (s < 60) return 'gerade eben';
+    if (s < 3600) return 'vor ' + Math.round(s / 60) + ' Min.';
+    if (s < 86400) return 'vor ' + Math.round(s / 3600) + ' Std.';
+    const d = new Date(ts);
+    return d.toLocaleDateString('de-CH', { day: 'numeric', month: 'long', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  }
+  const clock = ts => new Date(ts).toLocaleString('de-CH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const fmt = n => n.toLocaleString('de-CH');
+
+  /* ---------- Speicher verbinden ---------- */
+  async function connect() {
+    let backend = null, note = '', warn = false;
+    try {
+      if (window.claude && window.claude.use) {
+        const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
+        const id = user ? await user.id() : null;
+        if (db && id) { backend = S.DbBackend(db, id); note = 'Gespeichert in deinem Claude-Konto, privat (nur du hast Zugriff). Jeder Tastendruck wird zusätzlich auf diesem Gerät zwischengespeichert.'; }
+      }
+    } catch (e) { /* weiter mit lokalem Speicher */ }
+    if (!backend) {
+      try { backend = await S.IdbBackend(); note = 'Achtung: Dein Konto-Speicher ist nicht erreichbar. Wortwerk speichert vorläufig nur in diesem Browser. Exportiere dein Projekt regelmässig (Sicherung und Export).'; warn = true; }
+      catch (e) { backend = S.MemoryBackend(); note = 'Achtung: Es ist kein dauerhafter Speicher verfügbar. Änderungen gehen beim Schliessen verloren. Bitte sofort exportieren.'; warn = true; }
+    }
+    const journal = await S.IdbJournal();
+    st.store = new S.Store(backend, journal);
+    st.backendKind = backend.kind;
+    st.storageNote = note; st.storageWarn = warn;
+    const n = $('#storageNote'); n.classList.toggle('warn', warn); n.lastChild.textContent = note;
+  }
+
+  async function lateCapabilities() {
+    if (!window.claude || !window.claude.use) return;
+    window.claude.use('downloads').then(d => st.dl = d).catch(() => {});
+    window.claude.use('dictation').then(d => { st.dict = d; if (d) wireDictation(d); }).catch(() => {});
+    window.claude.use('tts').then(t => st.tts = t).catch(() => {});
+    window.claude.use('desktop').then(async d => {
+      st.desktop = d;
+      if (!d || !d.install) return;
+      const s = await d.install.state().catch(() => 'unavailable');
+      const b = $('#installApp');
+      if (s === 'available') { b.classList.remove('hidden'); b.onclick = async () => { try { const r = await d.install.request(); if (r === 'installed') { b.classList.add('hidden'); toast('Wortwerk ist jetzt als App installiert.'); } } catch (e) { toast('Installation wurde nicht gestartet.'); } }; }
+    }).catch(() => {});
+  }
+
+  /* ---------- Bibliothek ---------- */
+  async function showLibrary() {
+    if (st.pid) await flush();
+    stopReading(); stopDictation();
+    st.pid = null; st.cid = null;
+    $('#studio').classList.add('hidden'); $('#library').classList.remove('hidden');
+    document.title = 'Wortwerk';
+    await renderLibrary();
+  }
+
+  async function renderLibrary() {
+    const ul = $('#books');
+    let list;
+    try { list = await st.store.listProjects(); } catch (e) { ul.innerHTML = '<li class="empty">Die Bibliothek konnte nicht geladen werden. Bitte später erneut öffnen.</li>'; return; }
+    if (!list.length && !localStorage.getItem('wortwerk-seeded')) { await seedSample(); try { localStorage.setItem('wortwerk-seeded', '1'); } catch (e) { } list = await st.store.listProjects(); }
+    const shown = list.filter(p => st.showTrash ? p.trashed : !p.trashed);
+    $('#showTrash').textContent = st.showTrash ? 'Zurück zu den Büchern' : 'Papierkorb anzeigen' + (list.some(p => p.trashed) ? ' (' + list.filter(p => p.trashed).length + ')' : '');
+    if (!shown.length) { ul.innerHTML = '<li class="empty">' + (st.showTrash ? 'Der Papierkorb ist leer.' : 'Noch kein Buch. Beginne mit «Neues Buch».') + '</li>'; return; }
+    ul.innerHTML = shown.map(p => `<li class="book" data-id="${esc(p.id)}" tabindex="0">
+      <span class="spine" aria-hidden="true"></span>
+      <div><h2>${esc(p.title)}</h2><div class="sub">${esc([p.subtitle, p.author].filter(Boolean).join(' · ') || 'Ohne Untertitel')}${p.sample ? ' <span class="tag">Beispiel</span>' : ''}</div></div>
+      <div class="stat">${p.trashed ? '<button class="btn" data-restore>Wiederherstellen</button> <button class="btn danger" data-purge>Endgültig löschen</button>'
+        : fmt(p.words || 0) + ' Wörter<br>' + esc(relTime(p.updated))}</div></li>`).join('');
+  }
+
+  $('#books').addEventListener('click', async e => {
+    const li = e.target.closest('.book'); if (!li) return;
+    const id = li.dataset.id;
+    if (e.target.closest('[data-restore]')) { await st.store.restoreProject(id); return renderLibrary(); }
+    if (e.target.closest('[data-purge]')) {
+      const p = await st.store.getProject(id);
+      const ok = await dialog({ title: 'Buch endgültig löschen?', text: '«' + p.title + '» wird mit allen Kapiteln und Versionen unwiderruflich gelöscht. Tippe zur Bestätigung «löschen».', input: '', placeholder: 'löschen', require: 'löschen', okText: 'Endgültig löschen', danger: true });
+      if (ok !== false) { await st.store.purgeProject(id); toast('Buch gelöscht.'); renderLibrary(); }
+      return;
+    }
+    if (!st.showTrash) openProject(id);
+  });
+  $('#books').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList.contains('book') && !st.showTrash) openProject(e.target.dataset.id); });
+  $('#books').addEventListener('contextmenu', e => {
+    const li = e.target.closest('.book'); if (!li || st.showTrash) return;
+    e.preventDefault();
+    menu(e.clientX, e.clientY, [
+      ['Öffnen', () => openProject(li.dataset.id)],
+      ['Titel und Autor bearbeiten', () => editBookMeta(li.dataset.id)],
+      ['Als Projektdatei exportieren', async () => exportAs('wortwerk', li.dataset.id)],
+      ['In den Papierkorb', async () => { await st.store.trashProject(li.dataset.id); renderLibrary(); toast('Buch im Papierkorb.', 'Rückgängig', async () => { await st.store.restoreProject(li.dataset.id); renderLibrary(); }); }]
+    ]);
+  });
+  $('#showTrash').onclick = () => { st.showTrash = !st.showTrash; renderLibrary(); };
+
+  $('#newBook').onclick = async () => {
+    const node = document.createElement('div');
+    node.innerHTML = '<label class="field">Titel<input id="nbT" value=""></label><label class="field">Untertitel (optional)<input id="nbS"></label><label class="field">Autor<input id="nbA" value="' + esc(prefs.author || '') + '"></label>';
+    const ok = await dialog({ title: 'Neues Buch', node, okText: 'Anlegen' });
+    if (ok === false) return;
+    const title = node.querySelector('#nbT').value.trim() || 'Unbenanntes Buch';
+    prefs.author = node.querySelector('#nbA').value.trim(); savePrefs();
+    const m = await st.store.createProject({ title, subtitle: node.querySelector('#nbS').value.trim(), author: prefs.author });
+    openProject(m.id);
+  };
+
+  async function editBookMeta(pid) {
+    const p = await st.store.getProject(pid);
+    const node = document.createElement('div');
+    node.innerHTML = `<label class="field">Titel<input id="ebT" value="${esc(p.title)}"></label><label class="field">Untertitel<input id="ebS" value="${esc(p.subtitle || '')}"></label><label class="field">Autor<input id="ebA" value="${esc(p.author || '')}"></label>`;
+    if (await dialog({ title: 'Buchangaben', node, okText: 'Speichern' }) === false) return;
+    const m = await st.store.updateProject(pid, { title: node.querySelector('#ebT').value.trim() || p.title, subtitle: node.querySelector('#ebS').value.trim(), author: node.querySelector('#ebA').value.trim() });
+    if (st.pid === pid) { st.meta = m; $('#bookTitle').textContent = m.title; } else renderLibrary();
+  }
+
+  async function seedSample() {
+    const ch1 = C.textToHtml([
+      'Dieses Beispielbuch zeigt dir, wie Wortwerk arbeitet. Du kannst es jederzeit in den Papierkorb legen.',
+      '## Speichern',
+      'Du musst nie speichern. Jeder Tastendruck wird sofort auf diesem Gerät zwischengespeichert und kurz danach in deinem Konto gesichert. Oben rechts steht «Gesichert», sobald alles angekommen ist. Zusätzlich legt Wortwerk alle zehn Minuten eine Version an und jeden Tag eine Tagessicherung.',
+      '## Schnell und ohne Suchen',
+      'Mit ⌘K öffnest du alle Befehle. Mit ⌘⇧G hältst du einen spontanen Gedanken fest, ohne deinen Text zu verlassen. Mit ⌘⇧F wechselst du in den Fokusmodus, mit Esc wieder hinaus.',
+      '## Diktieren und Vorlesen',
+      'Das Mikrofon oben startet das Diktat. Solange es läuft, siehst du unten eine grüne Leiste mit rotem Punkt. Sag «neuer Absatz», um einen Absatz zu beginnen. Der Lautsprecher liest dir dein Kapitel vor.'
+    ].join('\n\n'));
+    const ch2 = C.textToHtml([
+      'Probiere hier die Schweizer Typografie aus: Öffne ⌘K und wähle «Schweizer Typografie anwenden».',
+      'Er sah mich an und sagte: "Weißt du noch, wie groß der Garten damals war?" Ich wusste es nicht mehr ... nur dass der Weg  zum Haus lang war - länger als heute.',
+      '* * *',
+      'Danach wird aus den geraden Anführungszeichen «…», aus ß wird ss, und doppelte Leerzeichen verschwinden. Vorher legt Wortwerk eine Version an, damit du alles zurückholen kannst.'
+    ].join('\n\n'));
+    const m = await st.store.createProject({ title: 'Erste Schritte mit Wortwerk', subtitle: 'Ein Beispielbuch', author: 'Wortwerk',
+      chapters: [{ title: 'Willkommen', html: ch1, status: 'fertig' }, { title: 'Probeseite', html: ch2 }] });
+    await st.store.updateProject(m.id, { sample: true, words: C.countWords(C.htmlToText(ch1 + ch2)) });
+  }
+
+  /* ---------- Projekt öffnen ---------- */
+  async function openProject(pid) {
+    let meta;
+    try { meta = await st.store.getProject(pid); } catch (e) { toast('Das Buch konnte nicht geöffnet werden.'); return; }
+    if (!meta) return;
+    st.pid = pid; st.meta = meta;
+    const list = await st.store.listChapters(pid);
+    st.chapters = new Map(list.map(c => [c.id, c]));
+    $('#library').classList.add('hidden'); $('#studio').classList.remove('hidden');
+    $('#studio').classList.toggle('noside', !prefs.side);
+    $('#bookTitle').textContent = meta.title;
+    document.title = meta.title + ' – Wortwerk';
+    $$('.banner').forEach(b => b.remove());
+    if (st.storageWarn) banner(st.storageNote, true);
+    renderChapters();
+    const want = prefs.last[pid];
+    const first = meta.order.includes(want) ? want : meta.order[0];
+    if (first) await openChapter(first); else { st.cid = null; showEmptyBook(); }
+    checkRecovery();
+    setTimeout(() => backgroundChecks(pid), 4000);
+  }
+
+  function showEmptyBook() {
+    $('#chTitle').value = ''; editor.innerHTML = ''; editor.contentEditable = 'false';
+    $('#chapterCrumb').textContent = 'Keine Kapitel';
+  }
+
+  function banner(text, warn, actions) {
+    const b = document.createElement('div'); b.className = 'banner' + (warn ? ' warn' : '');
+    const s = document.createElement('span'); s.textContent = text; b.append(s);
+    (actions || []).forEach(([label, fn, primary]) => { const x = document.createElement('button'); x.className = 'btn' + (primary ? ' primary' : ''); x.textContent = label; x.onclick = () => fn(b); b.append(x); });
+    const close = document.createElement('button'); close.className = 'link'; close.textContent = 'Ausblenden'; close.onclick = () => b.remove(); b.append(close);
+    $('#banners').append(b);
+    return b;
+  }
+
+  async function checkRecovery() {
+    const pend = await st.store.pendingRecovery(st.pid).catch(() => []);
+    if (!pend.length) return;
+    const names = pend.map(p => '«' + p.header.title + '» (' + clock(p.entry.ts) + ')').join(', ');
+    banner('Wortwerk hat ungesicherte Änderungen aus der letzten Sitzung gefunden: ' + names + '.', true, [
+      ['Wiederherstellen', async b => {
+        const done = await st.store.recover(st.pid);
+        b.remove(); await reloadChapterList();
+        if (st.cid && done.some(d => d.cid === st.cid)) await openChapter(st.cid, true);
+        toast(done.length + (done.length === 1 ? ' Kapitel' : ' Kapitel') + ' wiederhergestellt. Der vorherige Stand liegt in den Versionen.');
+      }, true],
+      ['Verwerfen', async b => {
+        for (const p of pend) { await st.store._version(p.header, p.entry.html, 'journal', 'Verworfener ungesicherter Stand'); await st.store.j.del(p.entry.cid); }
+        b.remove(); toast('Verworfen. Der Text liegt trotzdem in den Versionen, falls du ihn doch brauchst.');
+      }]
+    ]);
+  }
+
+  async function backgroundChecks(pid) {
+    if (st.pid !== pid) return;
+    try {
+      const n = await st.store.dailyBackup(pid);
+      if (n) st.lastDailyInfo = 'Tagessicherung für ' + n + ' Kapitel angelegt.';
+      const r = await st.store.checkIntegrity(pid);
+      st.integrity = r;
+      if (!r.ok && st.pid === pid) banner('Die Integritätsprüfung hat ' + r.problems.length + ' Auffälligkeit(en) gefunden.', true, [['Details', () => openAside('sicherheit'), true]]);
+    } catch (e) { /* nächster Versuch beim nächsten Öffnen */ }
+  }
+
+  async function reloadChapterList() {
+    st.meta = await st.store.getProject(st.pid);
+    const list = await st.store.listChapters(st.pid);
+    st.chapters = new Map(list.map(c => [c.id, c]));
+    renderChapters();
+  }
+
+  /* ---------- Kapitelliste ---------- */
+  const chList = $('#chapters');
+  function renderChapters() {
+    const order = st.meta.order;
+    chList.innerHTML = order.map((id, i) => {
+      const c = st.chapters.get(id); if (!c) return '';
+      return `<li draggable="true" data-id="${esc(id)}" class="${id === st.cid ? 'on' : ''}" tabindex="0" title="Doppelklick: umbenennen">
+        <span class="n">${i + 1}</span><span class="st ${esc(c.status || 'entwurf')}" aria-hidden="true"></span><span class="t">${esc(c.title)}</span><span class="w">${c.words ? fmt(c.words) : ''}</span></li>`;
+    }).join('');
+    updateTotals();
+  }
+  function updateTotals() {
+    const total = st.meta.order.reduce((a, id) => a + ((st.chapters.get(id) || {}).words || 0), 0);
+    $('#totalWords').textContent = fmt(total) + ' Wörter in ' + st.meta.order.length + ' Kapiteln';
+    st.totalWords = total;
+  }
+  chList.addEventListener('click', e => { const li = e.target.closest('li'); if (li && li.dataset.id !== st.cid) openChapter(li.dataset.id); if (innerWidth <= 700) $('#studio').classList.remove('mobside'); });
+  chList.addEventListener('keydown', e => { const li = e.target.closest('li'); if (li && e.key === 'Enter') openChapter(li.dataset.id); });
+  chList.addEventListener('dblclick', e => { const li = e.target.closest('li'); if (li) renameChapter(li.dataset.id); });
+  chList.addEventListener('contextmenu', e => {
+    const li = e.target.closest('li'); if (!li) return; e.preventDefault();
+    const id = li.dataset.id, i = st.meta.order.indexOf(id);
+    menu(e.clientX, e.clientY, [
+      ['Umbenennen', () => renameChapter(id)],
+      ['Neues Kapitel danach', () => addChapter(i + 1)],
+      ['Nach oben', () => moveChapter(id, -1), i === 0],
+      ['Nach unten', () => moveChapter(id, 1), i === st.meta.order.length - 1],
+      ['Version jetzt sichern', async () => { await flush(); await st.store.snapshot(id, 'manuell', 'Von Hand gesichert'); toast('Version gesichert.'); }],
+      ['In den Papierkorb', () => trashChapter(id)]
+    ]);
+  });
+  let dragId = null;
+  chList.addEventListener('dragstart', e => { const li = e.target.closest('li'); dragId = li.dataset.id; li.classList.add('drag'); e.dataTransfer.effectAllowed = 'move'; });
+  chList.addEventListener('dragend', () => { dragId = null; $$('.chapters li').forEach(l => l.classList.remove('drag', 'over')); });
+  chList.addEventListener('dragover', e => { e.preventDefault(); $$('.chapters li').forEach(l => l.classList.remove('over')); e.target.closest('li')?.classList.add('over'); });
+  chList.addEventListener('drop', async e => {
+    e.preventDefault(); const li = e.target.closest('li'); if (!li || !dragId || li.dataset.id === dragId) return;
+    const order = st.meta.order.filter(x => x !== dragId);
+    order.splice(order.indexOf(li.dataset.id), 0, dragId);
+    st.meta = await st.store.reorder(st.pid, order); renderChapters();
+  });
+
+  async function moveChapter(id, d) {
+    const o = st.meta.order.slice(), i = o.indexOf(id), j = i + d;
+    if (j < 0 || j >= o.length) return;
+    [o[i], o[j]] = [o[j], o[i]];
+    st.meta = await st.store.reorder(st.pid, o); renderChapters();
+  }
+  async function addChapter(index) {
+    await flush();
+    const h = await st.store.createChapter(st.pid, 'Kapitel ' + (st.meta.order.length + 1), index);
+    st.chapters.set(h.id, h);
+    st.meta = await st.store.getProject(st.pid);
+    renderChapters(); await openChapter(h.id);
+    $('#chTitle').focus(); $('#chTitle').select();
+  }
+  $('#addChapter').onclick = () => addChapter();
+  async function renameChapter(id) {
+    const c = st.chapters.get(id);
+    const v = await dialog({ title: 'Kapitel umbenennen', input: c.title, okText: 'Umbenennen' });
+    if (v === false || !v.trim()) return;
+    const h = await st.store.updateChapter(id, { title: v.trim() }); st.chapters.set(id, h);
+    if (id === st.cid) { $('#chTitle').value = h.title; $('#chapterCrumb').textContent = h.title; }
+    renderChapters();
+  }
+  async function trashChapter(id) {
+    if (id === st.cid) await flush();
+    const c = st.chapters.get(id);
+    st.meta = await st.store.trashChapter(st.pid, id);
+    c.trashed = Date.now();
+    if (id === st.cid) { const next = st.meta.order[0]; if (next) await openChapter(next); else { st.cid = null; showEmptyBook(); } }
+    renderChapters();
+    toast('«' + c.title + '» liegt im Papierkorb.', 'Rückgängig', async () => { st.meta = await st.store.restoreChapter(st.pid, id); c.trashed = null; renderChapters(); openChapter(id); });
+  }
+
+  /* ---------- Editor ---------- */
+  const editor = $('#editor');
+  try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { }
+
+  const ALLOWED = { P: 'p', H1: 'h2', H2: 'h2', H3: 'h3', H4: 'h3', H5: 'h3', H6: 'h3', BLOCKQUOTE: 'blockquote', DIV: 'p', LI: 'p', EM: 'em', I: 'em', STRONG: 'strong', B: 'strong', BR: 'br', HR: 'hr' };
+  const BLOCK = new Set(['p', 'h2', 'h3', 'blockquote']);
+  function sanitize(html) {
+    const doc = new DOMParser().parseFromString('<body>' + html + '</body>', 'text/html');
+    const out = document.createElement('div');
+    const walk = (src, dst) => {
+      for (const n of [...src.childNodes]) {
+        if (n.nodeType === 3) { dst.append(n.textContent); continue; }
+        if (n.nodeType !== 1) continue;
+        if (/^(SCRIPT|STYLE|META|TITLE|HEAD|TEMPLATE|IFRAME|OBJECT)$/.test(n.tagName)) continue;
+        const tag = ALLOWED[n.tagName];
+        if (!tag) { walk(n, dst); continue; }
+        const el = document.createElement(tag);
+        if (tag === 'hr') { el.className = 'scene'; dst.append(el); continue; }
+        if (tag === 'br') { dst.append(el); continue; }
+        if (BLOCK.has(tag) && dst !== out && BLOCK.has(dst.tagName.toLowerCase())) { walk(n, dst); continue; }
+        walk(n, el); dst.append(el);
+      }
+    };
+    walk(doc.body, out);
+    // lose Textteile auf oberster Ebene in Absätze packen
+    let p = null;
+    for (const n of [...out.childNodes]) {
+      const isBlock = n.nodeType === 1 && (BLOCK.has(n.tagName.toLowerCase()) || n.tagName === 'HR');
+      if (isBlock) { p = null; continue; }
+      if (n.nodeType === 3 && !n.textContent.trim() && !p) { n.remove(); continue; }
+      if (!p) { p = document.createElement('p'); n.before(p); }
+      p.append(n);
+    }
+    return out.innerHTML;
+  }
+
+  function serialize() {
+    const clone = editor.cloneNode(true);
+    clone.querySelectorAll('.cur').forEach(n => { n.classList.remove('cur'); if (!n.className) n.removeAttribute('class'); });
+    return clone.innerHTML.replace(/<p><\/p>/g, '');
+  }
+
+  async function openChapter(cid, force) {
+    if (cid === st.cid && !force) return;
+    await flush();
+    stopReading(); closeFind(true);
+    let r;
+    try { r = await st.store.loadChapter(cid); } catch (e) { toast('Das Kapitel konnte nicht geladen werden. Bitte erneut versuchen.'); return; }
+    st.cid = cid;
+    st.chapters.set(cid, Object.assign({}, r.header, { content: undefined }));
+    editor.contentEditable = 'true';
+    editor.innerHTML = r.html || '';
+    $('#chTitle').value = r.header.title;
+    $('#chStatus').value = r.header.status || 'entwurf';
+    $('#chapterCrumb').textContent = r.header.title;
+    setWords(r.header.words || 0);
+    prefs.last[st.pid] = cid; savePrefs();
+    st.dirty = false; st.changedSinceAuto = false;
+    renderChapters();
+    if (!r.ok) banner('Dieses Kapitel ist beschädigt (' + (r.reason || 'unbekannt') + '). Stelle es in «Versionen» aus einer früheren Sicherung wieder her.', true, [['Versionen', () => openAside('versionen'), true]]);
+    if (st.asideTab) renderAside();
+    $('#desk').scrollTop = 0;
+    // Caret an das Ende des Textes
+    if (!st.focusTitle) placeCaretEnd();
+  }
+
+  function placeCaretEnd() {
+    try {
+      const sel = getSelection(), rg = document.createRange();
+      rg.selectNodeContents(editor); rg.collapse(false); sel.removeAllRanges(); sel.addRange(rg);
+    } catch (e) { }
+  }
+
+  function setWords(n) { $('#chWords').textContent = fmt(n) + ' Wörter'; }
+
+  let wordTimer = 0;
+  editor.addEventListener('input', () => {
+    if (editor.firstChild && editor.firstChild.nodeType === 3) { try { document.execCommand('formatBlock', false, 'p'); } catch (e) { } }
+    markDirty();
+    clearTimeout(wordTimer);
+    wordTimer = setTimeout(() => {
+      const n = C.countWords(editor.innerText);
+      setWords(n);
+      const c = st.chapters.get(st.cid); if (c) { c.words = n; updateTotals(); const w = chList.querySelector('li.on .w'); if (w) w.textContent = fmt(n); }
+      updateSession();
+    }, 600);
+    if (prefs.typewriter && st.focus) typewriter();
+  });
+
+  editor.addEventListener('paste', e => {
+    const cd = e.clipboardData; if (!cd) return;
+    e.preventDefault();
+    const html = cd.getData('text/html'), text = cd.getData('text/plain');
+    if (html) document.execCommand('insertHTML', false, sanitize(html));
+    else if (/\n\s*\n/.test(text)) document.execCommand('insertHTML', false, C.textToHtml(text));
+    else document.execCommand('insertText', false, text);
+  });
+  editor.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.files.length) e.preventDefault(); });
+
+  $('#chTitle').addEventListener('input', () => { $('#chapterCrumb').textContent = $('#chTitle').value; markDirty(); });
+  $('#chTitle').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); editor.focus(); } });
+  $('#chStatus').addEventListener('change', async () => {
+    const h = await st.store.updateChapter(st.cid, { status: $('#chStatus').value }); st.chapters.set(st.cid, h); renderChapters();
+  });
+
+  document.addEventListener('selectionchange', () => {
+    const sel = getSelection();
+    if (!sel.rangeCount || !editor.contains(sel.anchorNode)) return;
+    st.savedRange = sel.getRangeAt(0).cloneRange();
+    if (prefs.dim && st.focus) markCurrentBlock();
+  });
+  function currentBlock() {
+    const sel = getSelection(); if (!sel.rangeCount) return null;
+    let n = sel.anchorNode;
+    while (n && n.parentNode !== editor) n = n.parentNode;
+    return n && n.nodeType === 1 ? n : null;
+  }
+  function markCurrentBlock() {
+    const b = currentBlock();
+    editor.querySelectorAll('.cur').forEach(x => x !== b && x.classList.remove('cur'));
+    if (b && !b.classList.contains('cur')) b.classList.add('cur');
+  }
+  function typewriter() {
+    const sel = getSelection(); if (!sel.rangeCount) return;
+    const r = sel.getRangeAt(0).getClientRects()[0] || currentBlock()?.getBoundingClientRect();
+    if (!r) return;
+    const desk = $('#desk'), target = desk.clientHeight * .45;
+    desk.scrollTop += (r.top - desk.getBoundingClientRect().top) - target;
+  }
+
+  function fmtBlock(tag) {
+    editor.focus();
+    const b = currentBlock();
+    const isSame = b && b.tagName.toLowerCase() === tag;
+    document.execCommand('formatBlock', false, isSame ? 'p' : tag);
+    markDirty();
+  }
+  const commands = {
+    bold: () => { document.execCommand('bold'); markDirty(); },
+    italic: () => { document.execCommand('italic'); markDirty(); },
+    h2: () => fmtBlock('h2'), h3: () => fmtBlock('h3'), quote: () => fmtBlock('blockquote'),
+    scene: () => { editor.focus(); document.execCommand('insertHTML', false, '<hr class="scene"><p><br></p>'); markDirty(); }
+  };
+  $$('[data-cmd]').forEach(b => b.addEventListener('mousedown', e => { e.preventDefault(); commands[b.dataset.cmd](); }));
+
+  /* ---------- Speichern ---------- */
+  function markDirty() {
+    if (!st.cid) return;
+    st.dirty = true; st.changedSinceAuto = true;
+    if (!st.firstDirty) st.firstDirty = Date.now();
+    setStatus('busy', 'Wird gesichert …');
+    clearTimeout(st.journalTimer);
+    st.journalTimer = setTimeout(journal, 250);
+    clearTimeout(st.saveTimer);
+    const wait = Date.now() - st.firstDirty > 8000 ? 0 : 1500;
+    st.saveTimer = setTimeout(save, wait);
+  }
+  function journal() {
+    if (!st.cid) return Promise.resolve();
+    const c = st.chapters.get(st.cid);
+    return st.store.journalWrite(st.cid, st.pid, serialize(), c ? c.rev : 0).catch(() => {});
+  }
+  function setStatus(kind, text) {
+    const s = $('#saveStatus'); s.className = 'status ' + (kind || ''); s.lastChild.textContent = text;
+  }
+  let retryTimer = 0;
+  async function save() {
+    clearTimeout(st.saveTimer);
+    if (!st.dirty || !st.cid) return;
+    if (st.saving) { st.saveAgain = true; return; }
+    st.saving = true; st.dirty = false; st.firstDirty = 0;
+    const cid = st.cid, html = serialize(), title = $('#chTitle').value.trim() || 'Ohne Titel';
+    const c = st.chapters.get(cid);
+    try {
+      const r = await st.store.saveChapter(cid, html, c && c.title !== title ? { title } : undefined);
+      st.chapters.set(cid, Object.assign({}, r.header, { content: undefined }));
+      await st.store.journalClear(cid, C.hash(html)).catch(() => {});
+      if (c && c.title !== title) renderChapters();
+      if (r.conflict) toast('Dieses Kapitel wurde gleichzeitig in einem anderen Fenster geändert. Der andere Stand liegt in den Versionen.', 'Ansehen', () => openAside('versionen'), 12000);
+      setStatus('', 'Gesichert');
+      if (st.changedSinceAuto && Date.now() - st.lastAuto > 10 * 60000) {
+        st.lastAuto = Date.now(); st.changedSinceAuto = false;
+        st.store.snapshot(cid, 'auto', 'Automatische Version').catch(() => {});
+      }
+      scheduleMetaWords();
+    } catch (e) {
+      st.dirty = true;
+      setStatus('err', 'Auf diesem Gerät gesichert, Konto nicht erreichbar');
+      clearTimeout(retryTimer); retryTimer = setTimeout(save, 8000);
+    } finally {
+      st.saving = false;
+      if (st.saveAgain) { st.saveAgain = false; if (st.dirty) save(); }
+    }
+  }
+  async function flush() {
+    clearTimeout(st.journalTimer); clearTimeout(st.saveTimer);
+    if (!st.cid || !st.dirty) { while (st.saving) await new Promise(r => setTimeout(r, 60)); return; }
+    await journal();
+    while (st.saving) await new Promise(r => setTimeout(r, 60));
+    await save();
+  }
+  let metaTimer = 0;
+  function scheduleMetaWords() {
+    clearTimeout(metaTimer);
+    metaTimer = setTimeout(() => { if (st.pid) st.store.updateProject(st.pid, { words: st.totalWords || 0 }).then(m => st.meta = m).catch(() => {}); }, 20000);
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { journal(); save(); } });
+  addEventListener('pagehide', () => { journal(); save(); });
+  addEventListener('beforeunload', e => { if (st.dirty || st.saving) { journal(); e.preventDefault(); e.returnValue = ''; } });
+
+  /* ---------- Suchen und Ersetzen ---------- */
+  const hasHL = typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined';
+  function buildIndex() {
+    const map = []; let text = '', lastBlock = null;
+    const w = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      let b = n; while (b.parentNode !== editor) b = b.parentNode;
+      if (lastBlock && b !== lastBlock) text += '\n';
+      lastBlock = b;
+      map.push({ node: n, start: text.length });
+      text += n.data;
+    }
+    return { text, map };
+  }
+  function rangeFor(idx, s, e) {
+    const pos = off => { for (let i = idx.map.length - 1; i >= 0; i--) if (idx.map[i].start <= off) return { node: idx.map[i].node, o: Math.min(off - idx.map[i].start, idx.map[i].node.data.length) }; return null; };
+    const a = pos(s), b = pos(e); if (!a || !b) return null;
+    const r = document.createRange(); r.setStart(a.node, a.o); r.setEnd(b.node, b.o); return r;
+  }
+  const findOpts = () => ({ regex: $('#fRe').checked, caseSensitive: $('#fCase').checked, wholeWord: $('#fWord').checked });
+  function runFind(keep) {
+    const q = $('#findQ').value;
+    const idx = buildIndex();
+    const res = C.findMatches(idx.text, q, findOpts());
+    st.find = { idx, hits: res.matches, i: keep ? Math.min(st.find.i, res.matches.length - 1) : (res.matches.length ? 0 : -1) };
+    const cnt = $('#findCnt');
+    cnt.classList.toggle('err', !!res.error);
+    cnt.textContent = res.error ? res.error : q ? (res.matches.length ? (st.find.i + 1) + ' von ' + res.matches.length : 'Keine Treffer') : '';
+    paintFind();
+  }
+  function paintFind() {
+    if (!hasHL) return;
+    const { idx, hits, i } = st.find;
+    const all = new Highlight(), cur = new Highlight();
+    hits.slice(0, 3000).forEach((h, k) => { const r = rangeFor(idx, h.start, h.end); if (r) (k === i ? cur : all).add(r); });
+    CSS.highlights.set('find', all); CSS.highlights.set('findcur', cur);
+    if (i >= 0) { const r = rangeFor(idx, hits[i].start, hits[i].end); const rc = r && r.getBoundingClientRect(); if (rc) { const d = $('#desk'); const top = rc.top - d.getBoundingClientRect().top; if (top < 60 || top > d.clientHeight - 60) d.scrollTop += top - d.clientHeight / 3; } }
+  }
+  function stepFind(d) {
+    const n = st.find.hits.length; if (!n) return;
+    st.find.i = (st.find.i + d + n) % n;
+    $('#findCnt').textContent = (st.find.i + 1) + ' von ' + n; paintFind();
+  }
+  function openFind() {
+    $('#findbar').classList.remove('hidden');
+    const sel = getSelection().toString(); if (sel && sel.length < 80 && !sel.includes('\n')) $('#findQ').value = sel;
+    $('#findQ').focus(); $('#findQ').select(); runFind();
+  }
+  function closeFind(silent) {
+    $('#findbar').classList.add('hidden');
+    if (hasHL) { CSS.highlights.delete('find'); CSS.highlights.delete('findcur'); }
+    if (!silent) editor.focus();
+  }
+  function replaceAt(h, idx, rep) {
+    const r = rangeFor(idx, h.start, h.end); if (!r) return;
+    r.deleteContents(); r.insertNode(document.createTextNode(C.expandReplacement(rep, h.groups, findOpts().regex)));
+  }
+  async function replaceOne() {
+    const h = st.find.hits[st.find.i]; if (!h) return;
+    replaceAt(h, st.find.idx, $('#findR').value);
+    editor.normalize(); markDirty(); runFind(true);
+  }
+  async function replaceAll() {
+    const hits = st.find.hits; if (!hits.length) return;
+    const n = hits.length;
+    await flush();
+    await st.store.snapshot(st.cid, 'vor-ersetzen', 'Vor «Alle ersetzen»: ' + $('#findQ').value.slice(0, 40)).catch(() => {});
+    for (let k = hits.length - 1; k >= 0; k--) replaceAt(hits[k], st.find.idx, $('#findR').value);
+    editor.normalize(); markDirty(); runFind();
+    toast(n + ' Stellen ersetzt. Der vorherige Stand liegt in den Versionen.', 'Rückgängig', () => restoreLatest('vor-ersetzen'));
+  }
+  async function restoreLatest(kind) {
+    await flush();
+    const v = (await st.store.listVersions(st.cid)).find(x => x.kind === kind);
+    if (!v) return;
+    await st.store.restoreVersion(st.cid, v.id); await openChapter(st.cid, true); toast('Zurückgeholt.');
+  }
+  $('#findQ').addEventListener('input', () => runFind());
+  ['fCase', 'fWord', 'fRe'].forEach(id => $('#' + id).addEventListener('change', () => runFind()));
+  $('#findQ').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); } if (e.key === 'Escape') closeFind(); });
+  $('#findR').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); replaceOne(); } if (e.key === 'Escape') closeFind(); });
+  $('#findNext').onclick = () => stepFind(1); $('#findPrev').onclick = () => stepFind(-1);
+  $('#repOne').onclick = replaceOne; $('#repAll').onclick = replaceAll;
+  $('#findClose').onclick = () => closeFind(); $('#findBtn').onclick = openFind;
+
+  /* ---------- Schweizer Typografie ---------- */
+  async function applyTypography() {
+    if (!st.cid) return;
+    const preview = C.swissTypography(editor.innerText);
+    if (!preview.changes.length) { toast('Alles in Ordnung: Keine typografischen Korrekturen nötig.'); return; }
+    const node = document.createElement('div');
+    node.innerHTML = '<p>Folgende Zeichen werden angepasst. Wörter und Inhalt bleiben unverändert. Vorher wird eine Version gesichert.</p><ul>' +
+      preview.changes.map(c => '<li>' + esc(c.label) + ': ' + c.n + '</li>').join('') + '</ul>';
+    if (await dialog({ title: 'Schweizer Typografie', node, okText: 'Anwenden' }) === false) return;
+    await flush();
+    await st.store.snapshot(st.cid, 'vor-typografie', 'Vor Schweizer Typografie').catch(() => {});
+    const w = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let n, prevBlock = null, ctx = '';
+    while ((n = w.nextNode())) {
+      let b = n; while (b.parentNode !== editor) b = b.parentNode;
+      if (b !== prevBlock) { ctx = ''; prevBlock = b; }
+      const pre = ctx && !/\s/.test(ctx) ? ctx : (ctx ? ' ' : '');
+      const full = C.swissTypography(pre + n.data).text, preT = C.swissTypography(pre).text;
+      const out = pre && full.startsWith(preT) ? full.slice(preT.length) : C.swissTypography(n.data).text;
+      if (out !== n.data) n.data = out;
+      if (n.data) ctx = n.data.slice(-1);
+    }
+    markDirty();
+    toast('Typografie angewendet.', 'Rückgängig', () => restoreLatest('vor-typografie'));
+  }
+
+  /* ---------- Diktat ---------- */
+  const FILLERS = /(^|\s)(äh+m?|ähm+|ehm+|öhm+|hm+|mhm)(?=[\s,.!?]|$)[,]?/gi;
+  const CMDS = [[/\bneuer absatz\b/gi, '\u0001'], [/\bneue zeile\b/gi, '\u0002'], [/\s*\bkomma\b/gi, ','], [/\s*\bpunkt\b/gi, '.'], [/\s*\bfragezeichen\b/gi, '?'],
+    [/\s*\bausrufezeichen\b/gi, '!'], [/\s*\bdoppelpunkt\b/gi, ':'], [/\banführungszeichen (auf|unten|öffnen)\s*/gi, '«'], [/\s*\banführungszeichen (zu|oben|schliessen|schließen)\b/gi, '»']];
+  function cleanDictation(t) {
+    let s = ' ' + t + ' ';
+    if (prefs.fillers) s = s.replace(FILLERS, '$1');
+    if (prefs.repeats) s = s.replace(/\b([\p{L}]+)(\s+\1\b)+/giu, '$1');
+    if (prefs.cmds) CMDS.forEach(([re, r]) => { s = s.replace(re, r); });
+    s = C.swissTypography(s, { quotes: false }).text;
+    return s.replace(/\s+([,.!?:])/g, '$1').replace(/[ \t]{2,}/g, ' ').trim();
+  }
+  function caretContext() {
+    const sel = getSelection(); if (!sel.rangeCount) return '';
+    const r = sel.getRangeAt(0).cloneRange(); const b = currentBlock(); if (!b) return '';
+    r.setStart(b, 0); return r.toString();
+  }
+  function insertDictated(raw) {
+    if (!st.cid) return;
+    editor.focus();
+    if (st.savedRange) { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(st.savedRange); }
+    const parts = cleanDictation(raw).split(/(\u0001|\u0002)/);
+    for (const p of parts) {
+      if (p === '\u0001') { document.execCommand('insertParagraph'); continue; }
+      if (p === '\u0002') { document.execCommand('insertLineBreak'); continue; }
+      let t = p.trim(); if (!t) continue;
+      const before = caretContext();
+      const startSentence = !before.trim() || /[.!?»…:]\s*$/.test(before);
+      if (startSentence) t = t.charAt(0).toLocaleUpperCase('de-CH') + t.slice(1);
+      const space = before && !/[\s«‹(]$/.test(before) && !/^[,.!?:»]/.test(t) ? ' ' : '';
+      document.execCommand('insertText', false, space + t);
+    }
+    if (prefs.keepRaw) st.rawDictation = (st.rawDictation || '') + raw + ' ';
+    markDirty();
+  }
+  let micEl = null;
+  function wireDictation(d) {
+    d.onPartial(({ text }) => { if (micEl) micEl.querySelector('.txt').textContent = text || 'Ich höre zu …'; });
+    d.onFinal(({ text }) => { if (text) insertDictated(text); if (micEl) micEl.querySelector('.txt').textContent = 'Ich höre zu …'; });
+    d.onState(({ state, reason }) => {
+      if (state === 'listening') showMic(); else hideMic(reason);
+    });
+  }
+  function showMic() {
+    $('#dictBtn').classList.add('rec'); $('#dictBtn').setAttribute('aria-pressed', 'true');
+    if (micEl) return;
+    micEl = document.createElement('div'); micEl.className = 'mic'; micEl.setAttribute('role', 'status');
+    micEl.innerHTML = '<span class="live" aria-hidden="true"></span><span class="sr">Mikrofon aktiv.</span><span class="txt">Ich höre zu …</span><button type="button">Stopp</button>';
+    micEl.querySelector('button').onclick = () => stopDictation();
+    layer.append(micEl);
+  }
+  async function hideMic(reason) {
+    $('#dictBtn').classList.remove('rec'); $('#dictBtn').setAttribute('aria-pressed', 'false');
+    micEl?.remove(); micEl = null;
+    if (prefs.keepRaw && st.rawDictation && st.pid) { await st.store.addNote(st.pid, 'Diktat-Rohtext (' + clock(Date.now()) + '):\n' + st.rawDictation.trim()).catch(() => {}); st.rawDictation = ''; }
+    if (reason === 'hidden') toast('Diktat beendet, weil das Fenster nicht mehr sichtbar war.');
+  }
+  function toggleDictation() {
+    if (!st.dict) { toast('Diktieren ist hier nicht verfügbar. Es funktioniert in der Claude-Desktop-App und in Chrome.'); return; }
+    if (micEl) { stopDictation(); return; }
+    if (!st.cid) return;
+    st.dict.start().catch(e => {
+      if (e && e.code === 'not_granted') toast('Das Mikrofon wurde nicht freigegeben. Du kannst weiter tippen.');
+      else if (e && e.code !== 'dismissed') toast('Das Diktat konnte nicht starten.');
+    });
+  }
+  function stopDictation() { if (st.dict && micEl) st.dict.stop().catch(() => {}); }
+  $('#dictBtn').addEventListener('mousedown', e => e.preventDefault());
+  $('#dictBtn').onclick = toggleDictation;
+
+  /* ---------- Vorlesen ---------- */
+  const synth = window.speechSynthesis;
+  const germanVoices = () => synth ? synth.getVoices().filter(v => /^de/i.test(v.lang)).sort((a, b) => (b.lang === 'de-CH') - (a.lang === 'de-CH') || (b.localService - a.localService)) : [];
+  if (synth) synth.onvoiceschanged = () => { if (st.asideTab === 'ansicht') renderAside(); };
+  let readEl = null;
+  function readBlocks(fromCurrent) {
+    const blocks = [...editor.children].filter(b => b.textContent.trim());
+    const cur = currentBlock();
+    const i = fromCurrent && cur ? Math.max(0, blocks.indexOf(cur)) : 0;
+    return blocks.slice(i);
+  }
+  function highlightRead(b) {
+    if (!hasHL) return;
+    if (!b) { CSS.highlights.delete('reading'); return; }
+    const r = document.createRange(); r.selectNodeContents(b); CSS.highlights.set('reading', new Highlight(r));
+    const top = b.getBoundingClientRect().top - $('#desk').getBoundingClientRect().top;
+    if (top < 40 || top > $('#desk').clientHeight - 120) $('#desk').scrollTop += top - 120;
+  }
+  function readerBar(text) {
+    if (!readEl) {
+      readEl = document.createElement('div'); readEl.className = 'mic';
+      readEl.innerHTML = '<span class="txt"></span><button type="button" data-p>Pause</button><button type="button" data-s>Stopp</button>';
+      readEl.querySelector('[data-s]').onclick = stopReading;
+      readEl.querySelector('[data-p]').onclick = e => {
+        const r = st.reading; if (!r) return;
+        if (r.paused) { r.paused = false; r.resume(); e.target.textContent = 'Pause'; } else { r.paused = true; r.pause(); e.target.textContent = 'Weiter'; }
+      };
+      layer.append(readEl);
+    }
+    readEl.querySelector('.txt').textContent = text;
+  }
+  function startReading(fromCurrent) {
+    stopReading();
+    const blocks = readBlocks(fromCurrent);
+    if (!blocks.length) { toast('Hier gibt es noch nichts vorzulesen.'); return; }
+    const voices = germanVoices();
+    if (synth && voices.length) {
+      const voice = voices.find(v => v.name === prefs.voice) || voices[0];
+      let i = 0;
+      const r = st.reading = { blocks, pause: () => synth.pause(), resume: () => synth.resume(), stop: () => synth.cancel() };
+      const next = () => {
+        if (st.reading !== r) return;
+        if (i >= blocks.length) { stopReading(); return; }
+        const b = blocks[i++]; highlightRead(b);
+        readerBar('Vorlesen · Absatz ' + i + ' von ' + blocks.length + ' · ' + voice.name);
+        const u = new SpeechSynthesisUtterance(b.innerText);
+        u.voice = voice; u.lang = voice.lang; u.rate = prefs.rate;
+        u.onend = () => setTimeout(next, 250); u.onerror = ev => { if (ev.error !== 'interrupted' && ev.error !== 'canceled') next(); };
+        synth.speak(u);
+      };
+      next();
+      return;
+    }
+    if (st.tts) {
+      const lines = blocks.map((b, k) => ({ text: b.innerText.slice(0, 1990), id: String(k), rate: prefs.rate }));
+      const r = st.reading = { blocks, pause: () => st.tts.pause(), resume: () => st.tts.resume(), stop: () => st.tts.stop() };
+      st.tts.onLine(({ id }) => { if (st.reading === r) { highlightRead(blocks[+id]); readerBar('Vorlesen · Absatz ' + (+id + 1) + ' von ' + blocks.length); } });
+      readerBar('Vorlesen …');
+      st.tts.speak(lines).then(() => { if (st.reading === r) stopReading(); }).catch(() => { if (st.reading === r) stopReading(); });
+      return;
+    }
+    toast('Vorlesen ist hier nicht verfügbar: Es wurde keine deutsche Stimme gefunden.');
+  }
+  function stopReading() {
+    const r = st.reading; st.reading = null;
+    if (r) { try { r.stop(); } catch (e) { } }
+    highlightRead(null); readEl?.remove(); readEl = null;
+  }
+  $('#readBtn').onclick = () => st.reading ? stopReading() : startReading(true);
+
+  /* ---------- Fokus, Sitzung ---------- */
+  function setFocus(on) {
+    st.focus = on;
+    const s = $('#studio');
+    s.classList.toggle('focus', on);
+    $('#hotzone').classList.toggle('hidden', !on);
+    $('#focusBtn').setAttribute('aria-pressed', on);
+    if (on) {
+      try { document.documentElement.requestFullscreen?.().catch(() => {}); } catch (e) { }
+      if (!st.sessionStart) { st.sessionStart = Date.now(); st.sessionBase = st.totalWords || 0; }
+      editor.focus();
+    } else {
+      s.classList.remove('peek');
+      editor.querySelectorAll('.cur').forEach(n => { n.classList.remove('cur'); if (!n.className) n.removeAttribute('class'); });
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    }
+    applyView(); updateSession();
+  }
+  $('#focusBtn').onclick = () => setFocus(!st.focus);
+  $('#hotzone').addEventListener('mouseenter', () => $('#studio').classList.add('peek'));
+  $('#top').addEventListener('mouseleave', () => $('#studio').classList.remove('peek'));
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && st.focus) { /* Vollbild verlassen: Fokus bleibt */ } });
+  function updateSession() {
+    const goal = +prefs.sessionGoal || 0, show = st.focus && goal > 0;
+    $('#progress').classList.toggle('hidden', !show); $('#session').classList.toggle('hidden', !show);
+    if (!show) return;
+    const done = Math.max(0, (st.totalWords || 0) - st.sessionBase);
+    $('#progress').style.width = Math.min(100, done / goal * 100) + '%';
+    $('#session').textContent = fmt(done) + ' von ' + fmt(goal) + ' Wörtern';
+  }
+
+  /* ---------- Gedankenablage ---------- */
+  async function quickThought() {
+    if (!st.pid) return;
+    const range = st.savedRange;
+    const v = await dialog({ title: 'Gedanke festhalten', input: '', multiline: true, placeholder: 'Was dir gerade einfällt … (⌘Enter speichert)', okText: 'Ablegen' });
+    if (v && v.trim()) { await st.store.addNote(st.pid, v.trim()); toast('Gedanke abgelegt.'); if (st.asideTab === 'gedanken') renderAside(); }
+    if (range) { editor.focus(); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); }
+  }
+
+  /* ---------- Seitenpanel ---------- */
+  function openAside(tab) {
+    st.asideTab = tab;
+    $('#studio').classList.add('withaside');
+    $('#asideBtn').setAttribute('aria-pressed', 'true');
+    renderAside();
+  }
+  function closeAside() { st.asideTab = null; $('#studio').classList.remove('withaside'); $('#asideBtn').setAttribute('aria-pressed', 'false'); }
+  $('#asideBtn').onclick = () => st.asideTab ? closeAside() : openAside('gedanken');
+  $$('[data-open]').forEach(b => b.onclick = () => openAside(b.dataset.open));
+  $('#tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) openAside(b.dataset.tab); });
+
+  async function renderAside() {
+    const tab = st.asideTab; if (!tab) return;
+    $$('#tabs [data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === tab));
+    const body = $('#tabBody');
+    const token = (st.asideToken = (st.asideToken || 0) + 1);
+    const stillHere = () => token === st.asideToken && st.asideTab === tab;
+    if (tab === 'gedanken') {
+      const notes = await st.store.listNotes(st.pid).catch(() => []);
+      if (!stillHere()) return;
+      body.innerHTML = '<p class="hint">Spontane Einfälle, ohne den Text zu verlassen. Schnell: ⌘⇧G.</p><textarea class="area" id="noteIn" placeholder="Neuer Gedanke …"></textarea><div class="row"><button class="btn primary" id="noteAdd">Ablegen</button></div>' +
+        '<ul class="nlist">' + (notes.length ? notes.map(n => `<li class="${n.done ? 'done' : ''}" data-id="${esc(n.id)}">${esc(n.text)}<div class="acts"><span>${esc(relTime(n.ts))}</span><button class="link" data-a="ins">Ins Kapitel</button><button class="link" data-a="done">${n.done ? 'Offen' : 'Erledigt'}</button><button class="link" data-a="del">Löschen</button></div></li>`).join('') : '<p class="hint">Noch keine Gedanken.</p>') + '</ul>';
+      $('#noteAdd').onclick = async () => { const t = $('#noteIn').value.trim(); if (!t) return; await st.store.addNote(st.pid, t); renderAside(); };
+      $('#noteIn').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('#noteAdd').click(); };
+      body.querySelector('.nlist').onclick = async e => {
+        const a = e.target.dataset.a; if (!a) return;
+        const li = e.target.closest('li'), n = notes.find(x => x.id === li.dataset.id);
+        if (a === 'done') { await st.store.updateNote(n.id, { done: !n.done }); renderAside(); }
+        if (a === 'del') { await st.store.deleteNote(n.id); renderAside(); toast('Gedanke gelöscht.', 'Rückgängig', async () => { await st.store.addNote(st.pid, n.text, n); renderAside(); }); }
+        if (a === 'ins' && st.cid) { editor.focus(); if (st.savedRange) { const s = getSelection(); s.removeAllRanges(); s.addRange(st.savedRange); } document.execCommand('insertHTML', false, C.textToHtml(n.text)); markDirty(); }
+      };
+    }
+    if (tab === 'notizen') {
+      const c = st.chapters.get(st.cid);
+      body.innerHTML = '<p class="hint">Private Notizen zu diesem Kapitel. Sie erscheinen nie im Buch.</p><textarea class="area" id="chNotes" style="min-height:50vh"></textarea>';
+      const ta = $('#chNotes'); ta.value = (c && c.notes) || '';
+      let t = 0;
+      ta.oninput = () => { clearTimeout(t); t = setTimeout(async () => { const h = await st.store.updateChapter(st.cid, { notes: ta.value }); st.chapters.set(st.cid, h); }, 800); };
+    }
+    if (tab === 'versionen') {
+      if (!st.cid) { body.innerHTML = '<p class="hint">Kein Kapitel geöffnet.</p>'; return; }
+      await flush();
+      const vs = await st.store.listVersions(st.cid).catch(() => []);
+      if (!stillHere()) return;
+      const K = { auto: 'Automatisch', manuell: 'Von Hand', tag: 'Tagessicherung', konflikt: 'Anderes Fenster', 'vor-wiederherstellung': 'Vor Wiederherstellung', 'vor-ersetzen': 'Vor Ersetzen', 'vor-typografie': 'Vor Typografie', journal: 'Ungesicherter Stand' };
+      body.innerHTML = '<p class="hint">Versionen von «' + esc(st.chapters.get(st.cid).title) + '». Alle zehn Minuten automatisch, dazu eine Tagessicherung. Wiederherstellen sichert vorher den aktuellen Stand.</p><div class="row"><button class="btn primary" id="vNow">Version jetzt sichern</button></div>' +
+        '<ul class="vlist">' + (vs.length ? vs.map(v => `<li data-id="${esc(v.id)}"><span>${esc(clock(v.ts))}<br><span class="k">${esc(K[v.kind] || v.kind)}${v.label && v.kind === 'manuell' ? ' · ' + esc(v.label) : ''}</span></span><span class="k">${fmt(v.words || 0)} W.</span><span class="acts"><button class="link" data-a="view">Ansehen</button><button class="link" data-a="restore">Wiederherstellen</button></span></li>`).join('') : '<p class="hint">Noch keine Versionen.</p>') + '</ul>';
+      $('#vNow').onclick = async () => { const l = await dialog({ title: 'Version sichern', input: '', placeholder: 'Bezeichnung (optional), z. B. «vor dem Umschreiben»', okText: 'Sichern' }); if (l === false) return; await flush(); await st.store.snapshot(st.cid, 'manuell', l.trim() || 'Von Hand gesichert'); renderAside(); toast('Version gesichert.'); };
+      body.querySelector('.vlist').onclick = async e => {
+        const a = e.target.dataset.a; if (!a) return;
+        const id = e.target.closest('li').dataset.id;
+        if (a === 'view') {
+          const r = await st.store.loadVersion(id);
+          const node = document.createElement('pre'); node.textContent = C.htmlToText(r.html || '') || '(leer)';
+          if (await dialog({ title: 'Version vom ' + clock(r.version.ts), node, okText: 'Diese Version wiederherstellen', cancelText: 'Schliessen' }) === false) return;
+        } else if (await dialog({ title: 'Version wiederherstellen?', text: 'Der aktuelle Stand wird vorher als Version gesichert.', okText: 'Wiederherstellen' }) === false) return;
+        await flush(); await st.store.restoreVersion(st.cid, id); await openChapter(st.cid, true); renderAside(); toast('Version wiederhergestellt.');
+      };
+    }
+    if (tab === 'papierkorb') {
+      const all = await st.store.listChapters(st.pid).catch(() => []);
+      if (!stillHere()) return;
+      const tr = all.filter(c => c.trashed).sort((a, b) => b.trashed - a.trashed);
+      body.innerHTML = '<p class="hint">Gelöschte Kapitel bleiben hier, bis du sie endgültig löschst.</p><ul class="vlist">' + (tr.length ? tr.map(c => `<li data-id="${esc(c.id)}"><span>${esc(c.title)}<br><span class="k">gelöscht ${esc(relTime(c.trashed))}</span></span><span class="k">${fmt(c.words || 0)} W.</span><span class="acts"><button class="link" data-a="restore">Wiederherstellen</button><button class="link" data-a="purge">Endgültig löschen</button></span></li>`).join('') : '<p class="hint">Der Papierkorb ist leer.</p>') + '</ul>';
+      body.querySelector('.vlist').onclick = async e => {
+        const a = e.target.dataset.a; if (!a) return;
+        const id = e.target.closest('li').dataset.id, c = tr.find(x => x.id === id);
+        if (a === 'restore') { st.meta = await st.store.restoreChapter(st.pid, id); await reloadChapterList(); renderAside(); toast('Kapitel wiederhergestellt.'); }
+        if (a === 'purge') {
+          if (await dialog({ title: 'Endgültig löschen?', text: '«' + c.title + '» und alle seine Versionen werden unwiderruflich gelöscht.', okText: 'Endgültig löschen', danger: true }) === false) return;
+          await st.store.purgeChapter(id); st.chapters.delete(id); renderAside(); toast('Endgültig gelöscht.');
+        }
+      };
+    }
+    if (tab === 'sicherheit') {
+      const integ = st.integrity;
+      body.innerHTML = `<h4>Speicherort</h4><p class="hint">${esc(st.storageNote)}</p>${st.lastDailyInfo ? '<p class="hint">' + esc(st.lastDailyInfo) + '</p>' : ''}
+        <h4>Export</h4><p class="hint">Die Projektdatei (.wortwerk) enthält alles: Kapitel, Notizen, Gedanken. Lege sie zusätzlich in iCloud Drive ab, so hast du eine unabhängige Sicherung.</p>
+        <div class="row"><button class="btn primary" data-x="wortwerk">Projektdatei</button><button class="btn" data-x="md">Markdown</button><button class="btn" data-x="txt">Text</button><button class="btn" data-x="html">HTML</button></div>
+        <h4>Import</h4><p class="hint">Eine .wortwerk-Datei wird als neues Buch angelegt, nichts wird überschrieben. Text- und Markdown-Dateien werden als neues Kapitel eingefügt.</p>
+        <div class="row"><button class="btn" id="impHere">Datei importieren</button></div>
+        <h4>Integrität</h4><div id="integ">${integ ? (integ.ok ? '<p class="check">Alle ' + integ.chapters + ' Kapitel geprüft: in Ordnung.</p>' : integ.problems.map(p => '<p class="check bad">' + esc((p.title ? '«' + p.title + '»: ' : '') + p.reason) + '</p>').join('')) : '<p class="hint">Noch nicht geprüft.</p>'}</div>
+        <div class="row"><button class="btn" id="integRun">Jetzt prüfen</button>${integ && integ.problems.some(p => p.fix === 'order' || /Reihenfolge/.test(p.reason)) ? '<button class="btn" id="integFix">Reihenfolge reparieren</button>' : ''}</div>`;
+      body.querySelectorAll('[data-x]').forEach(b => b.onclick = () => exportAs(b.dataset.x));
+      $('#impHere').onclick = () => pickFile('chapter');
+      $('#integRun').onclick = async () => { await flush(); $('#integ').innerHTML = '<p class="hint">Wird geprüft …</p>'; st.integrity = await st.store.checkIntegrity(st.pid); renderAside(); };
+      const fx = $('#integFix'); if (fx) fx.onclick = async () => { await st.store.repairOrder(st.pid); await reloadChapterList(); st.integrity = await st.store.checkIntegrity(st.pid); renderAside(); };
+    }
+    if (tab === 'ansicht') {
+      const voices = germanVoices();
+      body.innerHTML = `<h4>Erscheinung</h4><div class="seg" id="modeSeg">${[['hell', 'Hell'], ['dunkel', 'Dunkel'], ['sepia', 'Sepia'], ['papier', 'Papier']].map(([k, l]) => `<button data-m="${k}" aria-pressed="${prefs.mode === k}">${l}</button>`).join('')}</div>
+        <label class="opt"><input type="checkbox" id="pAuto" ${prefs.mode === 'auto' ? 'checked' : ''}><span>Hell und dunkel automatisch wie das System</span></label>
+        <label class="field"><span>Schriftgrösse: <b id="vFs">${prefs.fs}</b> px</span><input type="range" id="pFs" min="15" max="26" step="1" value="${prefs.fs}"></label>
+        <label class="field"><span>Zeilenabstand: <b id="vLh">${prefs.lh}</b></span><input type="range" id="pLh" min="1.4" max="2.1" step="0.05" value="${prefs.lh}"></label>
+        <label class="field"><span>Zeilenlänge: <b id="vMe">${prefs.measure}</b> Geviert</span><input type="range" id="pMe" min="28" max="48" step="1" value="${prefs.measure}"></label>
+        <h4>Fokusmodus</h4>
+        <label class="opt"><input type="checkbox" id="pDim" ${prefs.dim ? 'checked' : ''}><span>Aktuellen Absatz hervorheben</span></label>
+        <label class="opt"><input type="checkbox" id="pTw" ${prefs.typewriter ? 'checked' : ''}><span>Schreibmaschinenmodus (Zeile bleibt in der Mitte)</span></label>
+        <label class="field">Schreibziel pro Sitzung (Wörter, 0 = aus)<input type="number" id="pGoal" min="0" step="50" value="${prefs.sessionGoal}"></label>
+        <h4>Diktat</h4>
+        <label class="opt"><input type="checkbox" id="pCmd" ${prefs.cmds ? 'checked' : ''}><span>Sprachbefehle («neuer Absatz», «Komma», «Anführungszeichen auf»)</span></label>
+        <label class="opt"><input type="checkbox" id="pFill" ${prefs.fillers ? 'checked' : ''}><span>Füllwörter entfernen (äh, ähm)</span></label>
+        <label class="opt"><input type="checkbox" id="pRep" ${prefs.repeats ? 'checked' : ''}><span>Versehentliche Wortwiederholungen entfernen</span></label>
+        <label class="opt"><input type="checkbox" id="pRaw" ${prefs.keepRaw ? 'checked' : ''}><span>Ursprüngliche Transkription in der Gedankenablage aufbewahren</span></label>
+        <h4>Vorlesen</h4>
+        ${voices.length ? `<label class="field">Stimme<select id="pVoice">${voices.map(v => `<option ${v.name === prefs.voice ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>` : '<p class="hint">Keine Systemstimme gefunden; Wortwerk nutzt dann die Claude-Stimme, falls verfügbar.</p>'}
+        <label class="field"><span>Tempo: <b id="vRate">${prefs.rate}</b></span><input type="range" id="pRate" min="0.7" max="1.5" step="0.05" value="${prefs.rate}"></label>`;
+      const bind = (id, key, conv, out) => { const el = $('#' + id); el.oninput = el.onchange = () => { prefs[key] = conv(el); savePrefs(); applyView(); updateSession(); if (out) $('#' + out).textContent = prefs[key]; }; };
+      bind('pFs', 'fs', e => +e.value, 'vFs'); bind('pLh', 'lh', e => +e.value, 'vLh'); bind('pMe', 'measure', e => +e.value, 'vMe');
+      bind('pDim', 'dim', e => e.checked); bind('pTw', 'typewriter', e => e.checked); bind('pGoal', 'sessionGoal', e => Math.max(0, +e.value || 0));
+      bind('pCmd', 'cmds', e => e.checked); bind('pFill', 'fillers', e => e.checked); bind('pRep', 'repeats', e => e.checked); bind('pRaw', 'keepRaw', e => e.checked);
+      bind('pRate', 'rate', e => +e.value, 'vRate'); if ($('#pVoice')) bind('pVoice', 'voice', e => e.value);
+      $('#pAuto').onchange = e => { prefs.mode = e.target.checked ? 'auto' : 'hell'; savePrefs(); applyView(); renderAside(); };
+      $('#modeSeg').onclick = e => { const m = e.target.dataset.m; if (!m) return; prefs.mode = m; savePrefs(); applyView(); renderAside(); };
+    }
+  }
+
+  /* ---------- Export / Import ---------- */
+  async function exportAs(kind, pid) {
+    pid = pid || st.pid;
+    if (pid === st.pid) await flush();
+    let file;
+    try { file = await st.store.exportProject(pid); } catch (e) { toast('Export fehlgeschlagen: ' + e.message); return; }
+    const base = (file.meta.title || 'Buch').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 80) || 'Buch';
+    const stamp = C.dayKey(Date.now());
+    let data, name;
+    if (kind === 'wortwerk') { data = JSON.stringify(file, null, 1); name = base + ' ' + stamp + '.wortwerk'; }
+    if (kind === 'md') { data = '# ' + file.meta.title + '\n\n' + file.chapters.map(c => '## ' + c.title + '\n\n' + C.htmlToMarkdown(c.html)).join('\n\n') + '\n'; name = base + '.md'; }
+    if (kind === 'txt') { data = file.meta.title.toUpperCase() + '\n\n\n' + file.chapters.map(c => c.title + '\n\n' + C.htmlToText(c.html)).join('\n\n\n') + '\n'; name = base + '.txt'; }
+    if (kind === 'html') {
+      data = '<!DOCTYPE html><html lang="de-CH"><head><meta charset="utf-8"><title>' + esc(file.meta.title) + '</title><style>body{max-width:38em;margin:3em auto;padding:0 1em;font:18px/1.65 Georgia,serif;color:#222}h1,h2{font-weight:500}p{margin:0;text-indent:1.4em}h2+p,hr+p{text-indent:0}hr{border:0;text-align:center}hr::after{content:"❦"}</style></head><body><h1>' + esc(file.meta.title) + '</h1>' +
+        (file.meta.author ? '<p style="text-indent:0"><em>' + esc(file.meta.author) + '</em></p>' : '') + file.chapters.map(c => '<h2>' + esc(c.title) + '</h2>' + c.html).join('') + '</body></html>';
+      name = base + '.html';
+    }
+    if (st.dl) {
+      try { await st.dl.save({ filename: name, data }); toast('«' + name + '» wurde übergeben. Wähle im Dialog den Speicherort, z. B. iCloud Drive.'); return; }
+      catch (e) { if (e && e.code && /declin|cancel|dismiss/i.test(e.code)) { toast('Speichern abgebrochen.'); return; } }
+    }
+    const node = document.createElement('pre'); node.textContent = data.length > 200000 ? data.slice(0, 200000) + '\n…' : data;
+    const ok = await dialog({ title: 'Export: ' + name, text: 'Herunterladen ist hier nicht verfügbar. Du kannst den Inhalt kopieren und als Datei speichern.', node, okText: 'Kopieren', cancelText: 'Schliessen' });
+    if (ok) { try { await navigator.clipboard.writeText(data); toast('Kopiert.'); } catch (e) { toast('Kopieren wurde vom Browser verweigert.'); } }
+  }
+
+  let pickMode = 'project';
+  function pickFile(mode) { pickMode = mode; $('#fileIn').value = ''; $('#fileIn').click(); }
+  $('#importBtn').onclick = () => pickFile('project');
+  $('#fileIn').onchange = async () => {
+    const f = $('#fileIn').files[0]; if (!f) return;
+    const text = await f.text();
+    try {
+      if (/\.(wortwerk|json)$/i.test(f.name)) {
+        const { meta, warnings } = await st.store.importProject(text);
+        if (warnings.length) await dialog({ title: 'Import mit Hinweis', text: warnings.join(' '), cancelText: null });
+        toast('«' + meta.title + '» wurde als neues Buch importiert.');
+        if (st.pid) await showLibrary(); else renderLibrary();
+      } else {
+        const html = C.textToHtml(text), title = f.name.replace(/\.(txt|md|markdown)$/i, '');
+        if (pickMode === 'chapter' && st.pid) {
+          await flush();
+          const h = await st.store.createChapter(st.pid, title);
+          await st.store.saveChapter(h.id, html);
+          await reloadChapterList(); await openChapter(h.id); toast('Als neues Kapitel importiert.');
+        } else {
+          const m = await st.store.createProject({ title, chapters: [{ title, html }] });
+          toast('Als neues Buch importiert.'); openProject(m.id);
+        }
+      }
+    } catch (e) { dialog({ title: 'Import nicht möglich', text: e.message, cancelText: null }); }
+  };
+
+  /* ---------- Kontextmenü ---------- */
+  function menu(x, y, items) {
+    layer.querySelector('.ctx')?.remove();
+    const m = document.createElement('div'); m.className = 'ctx'; m.setAttribute('role', 'menu');
+    items.filter(i => !i[2]).forEach(([label, fn]) => { const b = document.createElement('button'); b.textContent = label; b.setAttribute('role', 'menuitem'); b.onclick = () => { m.remove(); fn(); }; m.append(b); });
+    layer.append(m);
+    m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + 'px'; m.style.top = Math.min(y, innerHeight - m.offsetHeight - 8) + 'px';
+    setTimeout(() => document.addEventListener('mousedown', function off(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('mousedown', off); } }), 0);
+    m.querySelector('button')?.focus();
+  }
+
+  /* ---------- Befehlspalette ---------- */
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const K = s => mac ? s : s.replace(/⌘/g, 'Strg+').replace(/⇧/g, 'Umschalt+').replace(/⌥/g, 'Alt+');
+  const actions = () => [
+    ['Gedanke festhalten', '⌘⇧G', quickThought],
+    ['Fokusmodus', '⌘⇧F', () => setFocus(!st.focus)],
+    ['Diktat starten oder beenden', '⌘⇧D', toggleDictation],
+    ['Ab hier vorlesen', '⌘⇧R', () => startReading(true)],
+    ['Ganzes Kapitel vorlesen', '', () => startReading(false)],
+    ['Suchen und Ersetzen', '⌘F', openFind],
+    ['Schweizer Typografie anwenden', '', applyTypography],
+    ['Neues Kapitel', '⌘⇧N', () => addChapter()],
+    ['Kapitel umbenennen', '', () => st.cid && renameChapter(st.cid)],
+    ['Kapitel in den Papierkorb', '', () => st.cid && trashChapter(st.cid)],
+    ['Version jetzt sichern', '⌘S', async () => { await flush(); await st.store.snapshot(st.cid, 'manuell', 'Von Hand gesichert'); toast('Version gesichert.'); }],
+    ['Versionen anzeigen', '', () => openAside('versionen')],
+    ['Gedankenablage', '', () => openAside('gedanken')],
+    ['Kapitelnotizen', '', () => openAside('notizen')],
+    ['Projekt exportieren (.wortwerk)', '', () => exportAs('wortwerk')],
+    ['Als Markdown exportieren', '', () => exportAs('md')],
+    ['Integrität prüfen', '', () => openAside('sicherheit')],
+    ['Ansicht und Schrift', '', () => openAside('ansicht')],
+    ['Buchangaben bearbeiten', '', () => editBookMeta(st.pid)],
+    ['Kapitelleiste ein/aus', '⌘⇧L', toggleSide],
+    ['Zwischentitel', '⌥⌘2', commands.h2], ['Unterer Zwischentitel', '⌥⌘3', commands.h3], ['Zitat', '', commands.quote], ['Szenentrenner', '⌘⇧Enter', commands.scene],
+    ['Zur Bibliothek', '', showLibrary]
+  ].concat(st.meta ? st.meta.order.map((id, i) => ['Kapitel ' + (i + 1) + ': ' + ((st.chapters.get(id) || {}).title || ''), '', () => openChapter(id)]) : []);
+
+  function palette() {
+    if (!st.pid) return;
+    layer.querySelector('.veil')?.remove();
+    const range = st.savedRange;
+    const v = document.createElement('div'); v.className = 'veil';
+    v.innerHTML = '<div class="dlg palette" role="dialog" aria-label="Befehle"><input placeholder="Befehl oder Kapitel …" aria-label="Befehl suchen"><ul role="listbox"></ul></div>';
+    layer.append(v);
+    const inp = v.querySelector('input'), ul = v.querySelector('ul');
+    let list = [], sel = 0;
+    const draw = () => {
+      const q = inp.value.toLowerCase().trim();
+      list = actions().filter(a => !q || q.split(/\s+/).every(w => a[0].toLowerCase().includes(w))).slice(0, 40);
+      sel = Math.min(sel, Math.max(0, list.length - 1));
+      ul.innerHTML = list.map((a, i) => `<li role="option" class="${i === sel ? 'sel' : ''}" data-i="${i}"><span>${esc(a[0])}</span><kbd>${esc(a[1] ? K(a[1]) : '')}</kbd></li>`).join('') || '<li>Nichts gefunden</li>';
+      ul.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+    };
+    const close = () => { v.remove(); if (range && st.cid) { editor.focus(); const s = getSelection(); s.removeAllRanges(); s.addRange(range); } };
+    const run = i => { const a = list[i]; v.remove(); if (range && st.cid) { editor.focus(); const s = getSelection(); s.removeAllRanges(); s.addRange(range); } if (a) a[2](); };
+    inp.oninput = () => { sel = 0; draw(); };
+    inp.onkeydown = e => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(list.length - 1, sel + 1); draw(); }
+      if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); draw(); }
+      if (e.key === 'Enter') { e.preventDefault(); run(sel); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    };
+    ul.onclick = e => { const li = e.target.closest('[data-i]'); if (li) run(+li.dataset.i); };
+    v.onmousedown = e => { if (e.target === v) close(); };
+    draw(); inp.focus();
+  }
+  $('#palBtn').onclick = palette;
+
+  function toggleSide() {
+    if (innerWidth <= 700) { $('#studio').classList.toggle('mobside'); return; }
+    prefs.side = !prefs.side; savePrefs(); $('#studio').classList.toggle('noside', !prefs.side);
+  }
+  $('#toggleSide').onclick = toggleSide;
+  $('#toLib').onclick = showLibrary;
+
+  /* ---------- Tastatur ---------- */
+  document.addEventListener('keydown', e => {
+    const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+    if (layer.querySelector('.veil')) return;
+    if (!st.pid) { if (mod && k === 'n') { e.preventDefault(); $('#newBook').click(); } return; }
+    if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); palette(); return; }
+    if (mod && e.shiftKey && k === 'g') { e.preventDefault(); quickThought(); return; }
+    if (mod && e.shiftKey && k === 'f') { e.preventDefault(); setFocus(!st.focus); return; }
+    if (mod && e.shiftKey && k === 'd') { e.preventDefault(); toggleDictation(); return; }
+    if (mod && e.shiftKey && k === 'r') { e.preventDefault(); st.reading ? stopReading() : startReading(true); return; }
+    if (mod && e.shiftKey && k === 'l') { e.preventDefault(); toggleSide(); return; }
+    if (mod && e.shiftKey && k === 'e') { e.preventDefault(); st.asideTab ? closeAside() : openAside('gedanken'); return; }
+    if (mod && e.shiftKey && k === 'n') { e.preventDefault(); addChapter(); return; }
+    if (mod && e.shiftKey && e.key === 'Enter') { e.preventDefault(); commands.scene(); return; }
+    if (mod && e.altKey && (e.code === 'Digit2' || e.code === 'Digit3')) { e.preventDefault(); commands[e.code === 'Digit2' ? 'h2' : 'h3'](); return; }
+    if (mod && !e.shiftKey && k === 'f') { e.preventDefault(); openFind(); return; }
+    if (mod && !e.shiftKey && k === 's') { e.preventDefault(); flush().then(() => st.store.snapshot(st.cid, 'manuell', 'Von Hand gesichert')).then(() => toast('Gesichert, Version angelegt.')).catch(() => toast('Konto nicht erreichbar; der Text ist auf diesem Gerät gesichert.')); return; }
+    if (e.key === 'Escape') {
+      if (st.reading) { stopReading(); return; }
+      if (!$('#findbar').classList.contains('hidden')) { closeFind(); return; }
+      if (st.focus) { setFocus(false); return; }
+      if (st.asideTab) { closeAside(); return; }
+    }
+  });
+
+  /* ---------- Start ---------- */
+  applyView();
+  (async () => {
+    await connect();
+    lateCapabilities();
+    await renderLibrary();
+  })().catch(e => { $('#books').innerHTML = '<li class="empty">Wortwerk konnte nicht starten. Bitte neu laden.</li>'; console.error(e && e.message); });
+}
