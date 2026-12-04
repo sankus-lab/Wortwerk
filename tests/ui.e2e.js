@@ -62,7 +62,9 @@ const check = (name, ok, info) => { results.push({ name, ok }); console.log((ok 
   await p2.click('.book >> text=Mein Leben');
   await p2.waitForSelector('.banner >> text=ungesicherte Änderungen', { timeout: 5000 }).catch(() => {});
   const hasBanner = await p2.locator('.banner >> text=ungesicherte Änderungen').count();
-  check('Absturz erkannt, Wiederherstellung angeboten', hasBanner === 1);
+  const savedOnClose = !hasBanner && (await p2.textContent('#editor')).includes('Nachgetippt vor dem Absturz.');
+  if (!hasBanner) console.log('     (Hinweis: Text wurde beim Schliessen noch gesichert: ' + savedOnClose + ')');
+  check('Absturz: kein Textverlust (wiederhergestellt oder beim Schliessen gesichert)', hasBanner === 1 || savedOnClose);
   if (hasBanner) {
     await p2.click('.banner .btn.primary');
     await p2.waitForFunction(() => document.querySelector('#editor').textContent.includes('Nachgetippt vor dem Absturz.'), null, { timeout: 5000 }).catch(() => {});

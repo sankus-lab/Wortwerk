@@ -30,3 +30,28 @@ Echte Claude-Umgebung (Emulator mit Konto-Speicher): Start, Speichern im Konto, 
 - Diktat und Vorlesen mit echtem Mikrofon und echten macOS-Stimmen (im Testsystem nicht vorhanden)
 - Installation als Mac-App (im Testsystem nicht nachbildbar)
 - Dateidialog für Exporte (Downloads) auf dem Mac
+
+# Testbericht Phase 2 (4. Dezember 2026): KI-Aufbereitung mit Änderungsverfolgung
+
+## Durchgeführt und bestanden
+Automatisiert: 29 von 29 (zusätzlich `tests/ki.test.js`)
+- Klassifizierung jeder KI-Änderung: «Nur Zeichen», «Schreibung», «Inhalt». Das Beispiel aus dem Auftrag
+  (ich schaute ihn an was willst du …) wird als reiner Zeichen-/Absatzumbau erkannt, hinzugefügte oder entfernte Wörter als Inhalt.
+- Inhalt und unsichere Vorschläge werden in keinem Modus automatisch übernommen.
+- Antworten der KI mit Codeblock, Text drumherum oder kaputtem JSON; erfundene Ausschnitte und Überschneidungen werden verworfen; ß wird ersetzt.
+
+Browser mit KI-Attrappe (`node tests/ki.e2e.js`): 18 von 18
+- Einwilligung vor der ersten Übertragung; nur der gewählte Absatz wird gesendet.
+- Dialog des Beispiels wird exakt zu drei Absätzen nach Schweizer Norm; Rückgängig und erneutes Annehmen.
+- Modus 2 korrigiert Rechtschreibung automatisch, erfundener Inhalt bleibt als Vorschlag stehen und lässt sich ablehnen.
+- Version «Vor KI-Prüfung», dauerhafte Speicherung, fehlerhafte KI-Antwort ohne Textänderung und mit Meldung.
+
+Oberfläche (`node tests/ui.e2e.js`): 19 von 19, zehnmal hintereinander.
+
+## Offen festgehalten
+- Der Absturztest schlug vor einer Anpassung in 2 von 4 Läufen fehl. Vermutete Ursache: Der Text wurde beim Schliessen
+  des Fensters noch gesichert, darum gab es nichts wiederherzustellen. Der Test prüft seither direkt, dass kein Text fehlt,
+  und lief zehnmal fehlerfrei; der seltene Fall trat dabei nicht mehr auf, die Vermutung ist also nicht bewiesen.
+- In der echten Claude-Umgebung ist geprüft: Prüfen-Knopf, Einwilligung, Start der Anfrage. Eine echte KI-Antwort
+  ist im Testsystem nicht verfügbar; die Qualität der echten Vorschläge ist deshalb noch nicht geprüft.
+- Diktat mit echtem Mikrofon und automatische Aufbereitung danach: nur auf dem Mac prüfbar.

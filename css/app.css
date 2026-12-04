@@ -209,3 +209,22 @@ input[type=range] { accent-color: var(--forest); width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 #studio.focus.peek .top { opacity: 1; transform: none; }
+
+/* KI-Prüfung und Änderungsverfolgung */
+.seg.seg3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.seg.seg3 button { padding: 8px 6px; line-height: 1.25; }
+.rlist { list-style: none; margin: 0; padding: 0; }
+.rc { background: var(--paper); border: 1px solid var(--line); border-radius: 9px; padding: 11px 12px; margin-bottom: 9px; cursor: pointer; }
+.rc:hover { border-color: var(--sage); }
+.rc.inhalt { border-left: 3px solid var(--terra); }
+.rc.done { opacity: .72; }
+.rc.stale { opacity: .5; cursor: default; }
+.rd { font: 16px/1.55 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rd del { color: var(--terra); text-decoration: line-through; text-decoration-thickness: 1px; }
+.rd ins { color: var(--forest); text-decoration: none; background: var(--sage-weak); border-radius: 2px; }
+.rg { color: var(--soft); font-size: 13px; margin: 5px 0 8px; }
+.rm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rm .kl { font-size: 12px; color: var(--soft); flex: 1 1 100%; }
+.rc.inhalt .kl { color: var(--terra); }
+.rm .btn { min-height: 32px; padding: 4px 11px; font-size: 14px; }
+::highlight(ki) { background: color-mix(in srgb, var(--terra) 30%, transparent); }

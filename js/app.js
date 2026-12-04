@@ -10,7 +10,7 @@
   /* ---------- Einstellungen (nur Bequemlichkeit, kein Manuskript) ---------- */
   const PREF_KEY = 'wortwerk-prefs';
   const prefs = Object.assign({ mode: 'auto', fs: 19, lh: 1.7, measure: 38, dim: false, typewriter: false, sessionGoal: 0,
-    side: true, cmds: true, fillers: true, repeats: true, keepRaw: false, voice: '', rate: 1, last: {} }, (() => {
+    side: true, cmds: true, fillers: true, repeats: true, keepRaw: false, voice: '', rate: 1, last: {}, kiMode: 'vorschlaege', dictKiMode: 'formatieren', dictAuto: true, kiConsent: false }, (() => {
     try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch (e) { return {}; }
   })());
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { } };
@@ -122,6 +122,7 @@
     window.claude.use('downloads').then(d => st.dl = d).catch(() => {});
     window.claude.use('dictation').then(d => { st.dict = d; if (d) wireDictation(d); }).catch(() => {});
     window.claude.use('tts').then(t => st.tts = t).catch(() => {});
+    window.claude.use('sample').then(s => { st.sample = s; $('#kiBtn').classList.toggle('hidden', !s); }).catch(() => {});
     window.claude.use('desktop').then(async d => {
       st.desktop = d;
       if (!d || !d.install) return;
@@ -415,6 +416,7 @@
     if (cid === st.cid && !force) return;
     await flush();
     stopReading(); closeFind(true);
+    if (hasHL) CSS.highlights.delete('ki');
     let r;
     try { r = await st.store.loadChapter(cid); } catch (e) { toast('Das Kapitel konnte nicht geladen werden. Bitte erneut versuchen.'); return; }
     st.cid = cid;
@@ -724,6 +726,8 @@
       document.execCommand('insertText', false, space + t);
     }
     if (prefs.keepRaw) st.rawDictation = (st.rawDictation || '') + raw + ' ';
+    const b = currentBlock(); if (b) (st.dictBlocks = st.dictBlocks || new Set()).add(b);
+    if (prefs.dictAuto && st.sample) [...editor.children].forEach(x => { if (getSelection().containsNode(x, true)) st.dictBlocks.add(x); });
     markDirty();
   }
   let micEl = null;
@@ -747,6 +751,10 @@
     micEl?.remove(); micEl = null;
     if (prefs.keepRaw && st.rawDictation && st.pid) { await st.store.addNote(st.pid, 'Diktat-Rohtext (' + clock(Date.now()) + '):\n' + st.rawDictation.trim()).catch(() => {}); st.rawDictation = ''; }
     if (reason === 'hidden') toast('Diktat beendet, weil das Fenster nicht mehr sichtbar war.');
+    const touched = st.dictBlocks ? [...st.dictBlocks].filter(x => x.isConnected && x.parentNode === editor) : [];
+    st.dictBlocks = null;
+    if (prefs.dictAuto && st.sample && touched.length && prefs.kiConsent) runCheck(touched, { dictated: true });
+    else if (prefs.dictAuto && st.sample && touched.length) toast('Soll Wortwerk diktierten Text künftig automatisch aufbereiten?', 'Ja, einrichten', () => runCheck(touched, { dictated: true }), 12000);
   }
   function toggleDictation() {
     if (!st.dict) { toast('Diktieren ist hier nicht verfügbar. Es funktioniert in der Claude-Desktop-App und in Chrome.'); return; }
@@ -871,6 +879,218 @@
     if (range) { editor.focus(); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); }
   }
 
+  /* ---------- KI-Prüfung mit Änderungsverfolgung ---------- */
+  const KI = window.WWKi;
+  const rv = { items: [], hints: [], blocks: new Map(), busy: false, abort: null, snapshotDone: false, progress: '', cid: null };
+
+  const blockText = el => { let s = ''; const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) s += n.data; return s; };
+  function textRange(el, s, e) {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n, pos = 0, a = null, b = null;
+    while ((n = w.nextNode())) {
+      const len = n.data.length;
+      if (!a && s <= pos + len) a = [n, s - pos];
+      if (!b && e <= pos + len) { b = [n, e - pos]; break; }
+      pos += len;
+    }
+    if (!a || !b) return null;
+    const r = document.createRange(); r.setStart(a[0], a[1]); r.setEnd(b[0], b[1]); return r;
+  }
+  /* Ausschnitt im (eventuell schon geteilten) Block finden, möglichst nah an der ursprünglichen Stelle. */
+  function findInBlock(blk, needle, near) {
+    let best = null;
+    blk.els.filter(el => el.isConnected).forEach((el, k) => {
+      const t = blockText(el); let i = t.indexOf(needle);
+      while (i >= 0) { const d = Math.abs(i - near) + k * 1e6; if (!best || d < best.d) best = { el, i, d }; i = t.indexOf(needle, i + 1); }
+    });
+    return best;
+  }
+  /* Absatzumbrüche (\n\n) im eingefügten Text in echte Absätze verwandeln, Formatierung bleibt erhalten. */
+  function splitParagraphs(el) {
+    const made = [el];
+    let cur = el;
+    for (let guard = 0; guard < 50; guard++) {
+      const t = blockText(cur), at = t.indexOf('\n\n');
+      if (at < 0) break;
+      const cut = textRange(cur, at, at + 2); if (!cut) break;
+      cut.deleteContents();
+      const tail = document.createRange(); tail.setStart(cut.startContainer, cut.startOffset); tail.setEndAfter(cur.lastChild);
+      const frag = tail.extractContents();
+      const next = document.createElement(cur.tagName === 'BLOCKQUOTE' ? 'blockquote' : 'p');
+      next.append(frag);
+      // leere Inline-Hüllen am Rand entfernen
+      [cur, next].forEach(x => x.querySelectorAll('em:empty,strong:empty').forEach(y => y.remove()));
+      cur.after(next); made.push(next); cur = next;
+    }
+    return made;
+  }
+  function applyItem(it) {
+    const blk = it.blk, hit = findInBlock(blk, it.alt, it.start);
+    if (!hit) { it.status = 'veraltet'; return false; }
+    const before = blk.els.filter(e => e.isConnected).map(e => e.outerHTML);
+    const r = textRange(hit.el, hit.i, hit.i + it.alt.length); if (!r) { it.status = 'veraltet'; return false; }
+    r.deleteContents(); r.insertNode(document.createTextNode(it.neu));
+    hit.el.normalize();
+    const made = it.neu.includes('\n\n') ? splitParagraphs(hit.el) : [hit.el];
+    if (made.length > 1) blk.els.splice(blk.els.indexOf(hit.el) + 1, 0, ...made.slice(1));
+    it.status = 'übernommen';
+    it.undo = { before, after: blk.els.filter(e => e.isConnected).map(e => e.outerHTML) };
+    return true;
+  }
+  function revertItem(it) {
+    const blk = it.blk;
+    if (!it.neu.includes('\n\n')) {
+      const hit = findInBlock(blk, it.neu, it.start); if (!hit) return false;
+      const r = textRange(hit.el, hit.i, hit.i + it.neu.length); if (!r) return false;
+      r.deleteContents(); r.insertNode(document.createTextNode(it.alt)); hit.el.normalize();
+      it.status = 'offen'; it.undo = null; it.auto = false; return true;
+    }
+    const live = blk.els.filter(e => e.isConnected);
+    if (!it.undo || live.map(e => e.outerHTML).join('') !== it.undo.after.join('')) return false;
+    const tmp = document.createElement('div'); tmp.innerHTML = it.undo.before.join('');
+    const fresh = [...tmp.children];
+    live[0].before(...fresh); live.forEach(e => e.remove());
+    blk.els = fresh;
+    it.status = 'offen'; it.undo = null;
+    return true;
+  }
+  async function ensureSnapshot() {
+    if (rv.snapshotDone || !st.cid) return;
+    await flush();
+    await st.store.snapshot(st.cid, 'vor-ki', 'Vor KI-Prüfung').catch(() => {});
+    rv.snapshotDone = true;
+  }
+
+  async function kiConsent() {
+    if (prefs.kiConsent) return true;
+    const node = document.createElement('div');
+    node.innerHTML = '<p>Für die Prüfung wird <b>nur der ausgewählte Text</b> (die betroffenen Absätze, nicht das ganze Buch) an Claude von Anthropic geschickt und dort verarbeitet. Wortwerk speichert ihn nirgends zusätzlich und schreibt ihn in keine Protokolle.</p><p>Die KI macht nur Vorschläge. Inhaltliche Änderungen übernimmt Wortwerk nie ohne dein ausdrückliches Ja. Du kannst die Erlaubnis jederzeit unter «Ansicht» zurückziehen.</p>';
+    const ok = await dialog({ title: 'KI-Prüfung erlauben?', node, okText: 'Erlauben', cancelText: 'Nicht jetzt' });
+    if (ok) { prefs.kiConsent = true; savePrefs(); }
+    return !!ok;
+  }
+
+  function selectedBlocks() {
+    const sel = getSelection();
+    const all = [...editor.children].filter(b => b.tagName !== 'HR');
+    if (sel.rangeCount && !sel.isCollapsed && editor.contains(sel.anchorNode)) {
+      const r = sel.getRangeAt(0);
+      const hit = all.filter(b => r.intersectsNode(b));
+      if (hit.length) return hit;
+    }
+    const cur = currentBlock();
+    return cur && cur.tagName !== 'HR' ? [cur] : [];
+  }
+
+  /* scope: 'auswahl' | 'kapitel' | Array von Blöcken (Diktat) */
+  async function runCheck(scope, opts) {
+    const o = Object.assign({ dictated: false }, opts || {});
+    if (!st.cid) return;
+    if (!st.sample) { toast('Die KI-Prüfung ist hier nicht verfügbar. Sie funktioniert in der Claude-App, wenn du angemeldet bist.'); return; }
+    if (rv.busy) { toast('Eine Prüfung läuft bereits.'); return; }
+    let els = Array.isArray(scope) ? scope.filter(e => e.isConnected) : scope === 'kapitel' ? [...editor.children].filter(b => b.tagName !== 'HR') : selectedBlocks();
+    els = els.filter(e => blockText(e).trim());
+    if (!els.length) { toast('Setze den Cursor in einen Absatz oder markiere Text.'); return; }
+    if (!(await kiConsent())) return;
+    if (rv.cid !== st.cid) { rv.items = []; rv.hints = []; rv.snapshotDone = false; rv.cid = st.cid; }
+    const mode = o.dictated ? prefs.dictKiMode : prefs.kiMode;
+    const blocks = els.map(el => { const id = 'b' + Math.random().toString(36).slice(2, 7); const blk = { id, els: [el] }; rv.blocks.set(id, blk); return { id, text: blockText(el), blk }; });
+    const batches = KI.batchBlocks(blocks, 6000);
+    rv.busy = true; rv.abort = new AbortController();
+    openAside('pruefen');
+    let added = 0, auto = 0, failed = null, dropped = 0;
+    try {
+      for (let bi = 0; bi < batches.length; bi++) {
+        rv.progress = 'Prüfe ' + (batches.length > 1 ? 'Teil ' + (bi + 1) + ' von ' + batches.length : els.length === 1 ? 'den Absatz' : els.length + ' Absätze') + ' …';
+        renderAside();
+        const res = await Promise.race([
+          st.sample(KI.buildPrompt(batches[bi], { mode, dictated: o.dictated }), { signal: rv.abort.signal, modelTier: 'default' }),
+          new Promise((_, rej) => setTimeout(() => { rv.abort && rv.abort.abort(); rej(Object.assign(new Error('Zeitüberschreitung'), { code: 'timeout' })); }, 120000))
+        ]);
+        if (res.truncated) throw Object.assign(new Error('Antwort unvollständig'), { code: 'truncated' });
+        const ans = KI.parseAnswer(res.text);
+        for (const b of ans.bloecke) {
+          const src = batches[bi].find(x => x.id === b.id); if (!src) continue;
+          if (blockText(src.blk.els[0]) !== src.text) continue; // inzwischen weitergeschrieben: Vorschläge verwerfen
+          const loc = KI.locateChanges(src.text, b.aenderungen);
+          dropped += loc.dropped.length;
+          for (const c of loc.ok) { rv.items.push(Object.assign(c, { blk: src.blk, status: 'offen', key: Math.random().toString(36).slice(2) })); added++; }
+        }
+        ans.hinweise.forEach(h => { const src = batches[bi].find(x => x.id === h.id); if (src) rv.hints.push({ blk: src.blk, stelle: String(h.stelle || '').slice(0, 200), text: String(h.text || '').slice(0, 300) }); });
+      }
+      // automatische Übernahme nach Modus, rückwärts je Block, damit Positionen stimmen
+      const todo = rv.items.filter(it => it.status === 'offen' && KI.autoApply(mode, it));
+      if (todo.length) { await ensureSnapshot(); todo.sort((a, b) => b.start - a.start).forEach(it => { if (applyItem(it)) { it.auto = true; auto++; } }); markDirty(); }
+    } catch (e) {
+      failed = e;
+    } finally {
+      rv.busy = false; rv.abort = null; rv.progress = '';
+    }
+    if (failed) {
+      if (failed.name === 'AbortError' || failed.code === 'aborted') toast('Prüfung abgebrochen.');
+      else if (failed.code === 'not_granted') { st.sample = null; toast('Die KI wurde in Claude nicht freigegeben. Wortwerk funktioniert ohne sie weiter.'); }
+      else if (failed.code === 'rate_limited') toast('Gerade zu viele Anfragen. Bitte in einer Minute noch einmal.');
+      else if (failed.code === 'timeout') toast('Die KI hat nicht rechtzeitig geantwortet. Dein Text ist unverändert; versuche es mit einem kürzeren Abschnitt.');
+      else if (failed.code === 'truncated') toast('Die Antwort der KI war unvollständig. Prüfe bitte einen kürzeren Abschnitt.');
+      else toast('Die Prüfung konnte nicht abgeschlossen werden' + (added ? '; bisherige Vorschläge bleiben stehen.' : '.'));
+    } else {
+      const open = added - auto;
+      toast(added ? (auto ? auto + ' eindeutige Korrekturen übernommen. ' : '') + (open ? open + ' Vorschläge warten auf dich.' : '') : 'Keine Korrekturen nötig.');
+    }
+    renderAside();
+  }
+
+  function itemRange(it) {
+    const hit = findInBlock(it.blk, it.status === 'übernommen' ? it.neu.split('\n\n')[0] : it.alt, it.start);
+    return hit ? textRange(hit.el, hit.i, hit.i + (it.status === 'übernommen' ? it.neu.split('\n\n')[0] : it.alt).length) : null;
+  }
+  function showItem(it) {
+    const r = itemRange(it); if (!r) { toast('Diese Stelle wurde inzwischen verändert.'); return; }
+    if (hasHL) CSS.highlights.set('ki', new Highlight(r));
+    const top = r.getBoundingClientRect().top - $('#desk').getBoundingClientRect().top;
+    $('#desk').scrollTop += top - $('#desk').clientHeight / 3;
+  }
+  $('#kiBtn').addEventListener('mousedown', e => e.preventDefault()); // Auswahl im Text behalten
+  $('#kiBtn').onclick = () => runCheck('auswahl');
+  const KLASSE = { zeichen: 'Nur Zeichen', schreibung: 'Schreibung', inhalt: 'Inhalt – bitte prüfen' };
+
+  function renderReview(body) {
+    if (rv.cid !== st.cid && !rv.busy) { rv.items = []; rv.hints = []; rv.snapshotDone = false; rv.cid = st.cid; }
+    const open = rv.items.filter(i => i.status === 'offen'), done = rv.items.filter(i => i.status === 'übernommen');
+    const safe = open.filter(i => i.klasse !== 'inhalt' && i.sicher);
+    const diffHtml = it => KI.diffWords(it.alt, it.neu).map(d => d.t === 'gleich' ? esc(d.s) : '<' + (d.t === 'weg' ? 'del' : 'ins') + '>' + esc(d.s).replace(/\n\n/g, '¶<br>') + '</' + (d.t === 'weg' ? 'del' : 'ins') + '>').join('');
+    const card = it => `<li class="rc ${it.klasse} ${it.status === 'übernommen' ? 'done' : ''} ${it.status === 'veraltet' ? 'stale' : ''}" data-k="${it.key}">
+        <div class="rd">${diffHtml(it)}</div>
+        <div class="rg">${esc(it.grund || '')}</div>
+        <div class="rm"><span class="kl">${esc(KLASSE[it.klasse])}${it.sicher ? '' : ' · unsicher'}${it.auto ? ' · automatisch' : ''}</span>
+        ${it.status === 'offen' ? '<button class="btn primary" data-a="ok">Annehmen</button><button class="btn" data-a="no">Ablehnen</button>' : it.status === 'übernommen' ? '<button class="btn" data-a="undo">Rückgängig</button>' : '<span class="kl">Stelle verändert</span>'}</div></li>`;
+    body.innerHTML = `<p class="hint">Die KI schlägt vor, du entscheidest. Inhaltliche Änderungen werden nie automatisch übernommen. Vor der ersten Übernahme sichert Wortwerk eine Version.</p>
+      <div class="field"><span>Betriebsmodus beim Prüfen</span><div class="seg seg3" id="kiMode">${Object.entries(KI.MODI).map(([k, l]) => `<button data-m="${k}" aria-pressed="${prefs.kiMode === k}">${esc(l)}</button>`).join('')}</div></div>
+      <div class="row"><button class="btn primary" id="kiSel" ${rv.busy ? 'disabled' : ''}>Absatz oder Auswahl prüfen</button><button class="btn" id="kiAll" ${rv.busy ? 'disabled' : ''}>Ganzes Kapitel</button></div>
+      ${rv.busy ? `<p class="check">${esc(rv.progress)} <button class="link" id="kiStop">Abbrechen</button></p>` : ''}
+      ${rv.hints.length ? '<h4>Unklare Stellen</h4><ul class="vlist">' + rv.hints.map((h, i) => `<li data-h="${i}"><span>«${esc(h.stelle)}»<br><span class="k">${esc(h.text)}</span></span><span class="acts"><button class="link" data-a="hint">Zur Stelle</button></span></li>`).join('') + '</ul>' : ''}
+      ${open.length ? `<h4>Offen (${open.length})</h4><div class="row">${safe.length ? `<button class="btn" id="kiSafe">Alle eindeutigen annehmen (${safe.length})</button>` : ''}<button class="btn" id="kiRej">Alle offenen ablehnen</button></div><ul class="rlist">${open.map(card).join('')}</ul>` : (rv.busy || rv.items.length ? '' : '<p class="hint">Noch keine Vorschläge. Setze den Cursor in einen Absatz und wähle «Absatz oder Auswahl prüfen», oder diktiere: Nach dem Diktat bereitet Wortwerk den Text automatisch auf.</p>')}
+      ${done.length ? `<h4>Übernommen (${done.length})</h4><ul class="rlist">${done.map(card).join('')}</ul>` : ''}`;
+    $('#kiMode').onclick = e => { const m = e.target.dataset.m; if (m) { prefs.kiMode = m; savePrefs(); renderAside(); } };
+    $('#kiSel').onclick = () => runCheck('auswahl');
+    $('#kiAll').onclick = () => runCheck('kapitel');
+    if ($('#kiStop')) $('#kiStop').onclick = () => rv.abort && rv.abort.abort();
+    if ($('#kiSafe')) $('#kiSafe').onclick = async () => { await ensureSnapshot(); safe.sort((a, b) => b.start - a.start).forEach(applyItem); markDirty(); renderAside(); };
+    if ($('#kiRej')) $('#kiRej').onclick = () => { rv.items = rv.items.filter(i => i.status !== 'offen'); renderAside(); };
+    body.querySelectorAll('[data-h]').forEach(li => li.querySelector('button').onclick = () => {
+      const h = rv.hints[+li.dataset.h], hit = findInBlock(h.blk, h.stelle, 0);
+      if (hit) showItem({ blk: h.blk, alt: h.stelle, start: hit.i, status: 'offen', neu: '' }); else toast('Diese Stelle wurde inzwischen verändert.');
+    });
+    body.querySelectorAll('.rlist').forEach(ul => ul.onclick = async e => {
+      const li = e.target.closest('[data-k]'); if (!li) return;
+      const it = rv.items.find(i => i.key === li.dataset.k); if (!it) return;
+      const a = e.target.dataset.a;
+      if (a === 'ok') { await ensureSnapshot(); if (!applyItem(it)) toast('Diese Stelle wurde inzwischen verändert; der Vorschlag passt nicht mehr.'); markDirty(); renderAside(); }
+      else if (a === 'no') { rv.items = rv.items.filter(i => i !== it); renderAside(); }
+      else if (a === 'undo') { if (!revertItem(it)) toast('Nicht mehr direkt möglich, weil du dort weitergeschrieben hast. Der Stand vor der Prüfung liegt in den Versionen.'); else markDirty(); renderAside(); }
+      else if (it.status !== 'veraltet') showItem(it);
+    });
+  }
+
   /* ---------- Seitenpanel ---------- */
   function openAside(tab) {
     st.asideTab = tab;
@@ -889,6 +1109,7 @@
     const body = $('#tabBody');
     const token = (st.asideToken = (st.asideToken || 0) + 1);
     const stillHere = () => token === st.asideToken && st.asideTab === tab;
+    if (tab === 'pruefen') { renderReview(body); return; }
     if (tab === 'gedanken') {
       const notes = await st.store.listNotes(st.pid).catch(() => []);
       if (!stillHere()) return;
@@ -916,7 +1137,7 @@
       await flush();
       const vs = await st.store.listVersions(st.cid).catch(() => []);
       if (!stillHere()) return;
-      const K = { auto: 'Automatisch', manuell: 'Von Hand', tag: 'Tagessicherung', konflikt: 'Anderes Fenster', 'vor-wiederherstellung': 'Vor Wiederherstellung', 'vor-ersetzen': 'Vor Ersetzen', 'vor-typografie': 'Vor Typografie', journal: 'Ungesicherter Stand' };
+      const K = { auto: 'Automatisch', manuell: 'Von Hand', tag: 'Tagessicherung', konflikt: 'Anderes Fenster', 'vor-wiederherstellung': 'Vor Wiederherstellung', 'vor-ersetzen': 'Vor Ersetzen', 'vor-typografie': 'Vor Typografie', 'vor-ki': 'Vor KI-Prüfung', journal: 'Ungesicherter Stand' };
       body.innerHTML = '<p class="hint">Versionen von «' + esc(st.chapters.get(st.cid).title) + '». Alle zehn Minuten automatisch, dazu eine Tagessicherung. Wiederherstellen sichert vorher den aktuellen Stand.</p><div class="row"><button class="btn primary" id="vNow">Version jetzt sichern</button></div>' +
         '<ul class="vlist">' + (vs.length ? vs.map(v => `<li data-id="${esc(v.id)}"><span>${esc(clock(v.ts))}<br><span class="k">${esc(K[v.kind] || v.kind)}${v.label && v.kind === 'manuell' ? ' · ' + esc(v.label) : ''}</span></span><span class="k">${fmt(v.words || 0)} W.</span><span class="acts"><button class="link" data-a="view">Ansehen</button><button class="link" data-a="restore">Wiederherstellen</button></span></li>`).join('') : '<p class="hint">Noch keine Versionen.</p>') + '</ul>';
       $('#vNow').onclick = async () => { const l = await dialog({ title: 'Version sichern', input: '', placeholder: 'Bezeichnung (optional), z. B. «vor dem Umschreiben»', okText: 'Sichern' }); if (l === false) return; await flush(); await st.store.snapshot(st.cid, 'manuell', l.trim() || 'Von Hand gesichert'); renderAside(); toast('Version gesichert.'); };
@@ -976,6 +1197,10 @@
         <label class="opt"><input type="checkbox" id="pFill" ${prefs.fillers ? 'checked' : ''}><span>Füllwörter entfernen (äh, ähm)</span></label>
         <label class="opt"><input type="checkbox" id="pRep" ${prefs.repeats ? 'checked' : ''}><span>Versehentliche Wortwiederholungen entfernen</span></label>
         <label class="opt"><input type="checkbox" id="pRaw" ${prefs.keepRaw ? 'checked' : ''}><span>Ursprüngliche Transkription in der Gedankenablage aufbewahren</span></label>
+        <h4>KI-Unterstützung</h4>
+        <label class="opt"><input type="checkbox" id="pKi" ${prefs.kiConsent ? 'checked' : ''}><span>KI-Prüfung erlaubt (nur ausgewählte Absätze werden an Claude geschickt)</span></label>
+        <label class="opt"><input type="checkbox" id="pDA" ${prefs.dictAuto ? 'checked' : ''}><span>Diktierten Text nach dem Stopp automatisch aufbereiten</span></label>
+        <label class="field"><span>Modus für Diktate</span><select id="pDM">${Object.entries(window.WWKi.MODI).map(([k, l]) => `<option value="${k}" ${prefs.dictKiMode === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         <h4>Vorlesen</h4>
         ${voices.length ? `<label class="field">Stimme<select id="pVoice">${voices.map(v => `<option ${v.name === prefs.voice ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>` : '<p class="hint">Keine Systemstimme gefunden; Wortwerk nutzt dann die Claude-Stimme, falls verfügbar.</p>'}
         <label class="field"><span>Tempo: <b id="vRate">${prefs.rate}</b></span><input type="range" id="pRate" min="0.7" max="1.5" step="0.05" value="${prefs.rate}"></label>`;
@@ -983,7 +1208,7 @@
       bind('pFs', 'fs', e => +e.value, 'vFs'); bind('pLh', 'lh', e => +e.value, 'vLh'); bind('pMe', 'measure', e => +e.value, 'vMe');
       bind('pDim', 'dim', e => e.checked); bind('pTw', 'typewriter', e => e.checked); bind('pGoal', 'sessionGoal', e => Math.max(0, +e.value || 0));
       bind('pCmd', 'cmds', e => e.checked); bind('pFill', 'fillers', e => e.checked); bind('pRep', 'repeats', e => e.checked); bind('pRaw', 'keepRaw', e => e.checked);
-      bind('pRate', 'rate', e => +e.value, 'vRate'); if ($('#pVoice')) bind('pVoice', 'voice', e => e.value);
+      bind('pRate', 'rate', e => +e.value, 'vRate'); bind('pKi', 'kiConsent', e => e.checked); bind('pDA', 'dictAuto', e => e.checked); bind('pDM', 'dictKiMode', e => e.value); if ($('#pVoice')) bind('pVoice', 'voice', e => e.value);
       $('#pAuto').onchange = e => { prefs.mode = e.target.checked ? 'auto' : 'hell'; savePrefs(); applyView(); renderAside(); };
       $('#modeSeg').onclick = e => { const m = e.target.dataset.m; if (!m) return; prefs.mode = m; savePrefs(); applyView(); renderAside(); };
     }
@@ -1063,6 +1288,9 @@
     ['Ab hier vorlesen', '⌘⇧R', () => startReading(true)],
     ['Ganzes Kapitel vorlesen', '', () => startReading(false)],
     ['Suchen und Ersetzen', '⌘F', openFind],
+    ['Absatz oder Auswahl prüfen (KI)', '⌘⇧P', () => runCheck('auswahl')],
+    ['Ganzes Kapitel prüfen (KI)', '', () => runCheck('kapitel')],
+    ['Änderungen und Vorschläge', '', () => openAside('pruefen')],
     ['Schweizer Typografie anwenden', '', applyTypography],
     ['Neues Kapitel', '⌘⇧N', () => addChapter()],
     ['Kapitel umbenennen', '', () => st.cid && renameChapter(st.cid)],
@@ -1130,6 +1358,7 @@
     if (mod && e.shiftKey && k === 'd') { e.preventDefault(); toggleDictation(); return; }
     if (mod && e.shiftKey && k === 'r') { e.preventDefault(); st.reading ? stopReading() : startReading(true); return; }
     if (mod && e.shiftKey && k === 'l') { e.preventDefault(); toggleSide(); return; }
+    if (mod && e.shiftKey && k === 'p') { e.preventDefault(); runCheck('auswahl'); return; }
     if (mod && e.shiftKey && k === 'e') { e.preventDefault(); st.asideTab ? closeAside() : openAside('gedanken'); return; }
     if (mod && e.shiftKey && k === 'n') { e.preventDefault(); addChapter(); return; }
     if (mod && e.shiftKey && e.key === 'Enter') { e.preventDefault(); commands.scene(); return; }
