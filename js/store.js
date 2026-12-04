@@ -274,7 +274,7 @@
       const h = await this.get('c_' + cid);
       if (!h) throw new Error('Kapitel nicht gefunden');
       const safe = {};
-      ['title', 'status', 'notes'].forEach(k => { if (k in patch) safe[k] = patch[k]; });
+      ['title', 'status', 'notes', 'summary', 'summaryHash', 'summaryTs'].forEach(k => { if (k in patch) safe[k] = patch[k]; });
       Object.assign(h, safe);
       await this.set('c_' + cid, h);
       const d = Object.assign({}, h); delete d.content; return d;
@@ -387,6 +387,20 @@
   };
   Store.prototype.deleteNote = function (id) { return this.del('n_' + id); };
 
+  /* ----- Buchgedächtnis ----- */
+
+  Store.prototype.listMemory = async function (pid) {
+    return (await this.query('k', 'm:' + pid)).filter(r => r.data.type === 'memory').map(r => r.data);
+  };
+  Store.prototype.saveMemory = async function (pid, entry) {
+    const id = entry.id || C.uid('m');
+    const e = Object.assign({}, entry, { type: 'memory', k: 'm:' + pid, id, pid, updated: Date.now() });
+    if (!e.created) e.created = e.updated;
+    await this.set('m_' + id, e);
+    return e;
+  };
+  Store.prototype.deleteMemory = function (id) { return this.del('m_' + id); };
+
   /* ----- Journal und Wiederherstellung nach Absturz ----- */
 
   Store.prototype.journalWrite = function (cid, pid, html, baseRev) {
@@ -455,7 +469,8 @@
       chapters.push({ id, title: r.header.title, status: r.header.status, notes: r.header.notes, html: r.html || '' });
     }
     const notes = await this.listNotes(pid);
-    return C.buildProjectFile(m, chapters, notes);
+    const memory = await this.listMemory(pid);
+    return C.buildProjectFile(m, chapters, notes, memory);
   };
 
   Store.prototype.importProject = async function (text) {
@@ -464,6 +479,8 @@
       title: project.meta.title, subtitle: project.meta.subtitle, author: project.meta.author, goal: project.meta.goal,
       chapters: project.chapters, notes: project.notes
     });
+    if (project.meta.stil) await this.updateProject(meta.id, { stil: project.meta.stil });
+    for (const e of (project.memory || [])) { const c = Object.assign({}, e); delete c.id; delete c.pid; await this.saveMemory(meta.id, c); }
     return { meta, warnings };
   };
 

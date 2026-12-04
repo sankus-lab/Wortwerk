@@ -296,3 +296,27 @@ test('Konto-Speicher mit eingefrorenen Objekten (wie der echte Claude-Speicher)'
   await s.restoreChapter(p.id, p.order[0]);
   assert.equal((await s.loadChapter(p.order[0])).html, '<p>geht</p>');
 });
+
+test('Buchgedächtnis: speichern, ändern, exportieren, importieren', async () => {
+
+  const s = new Store(new MemoryBackend(), new MemoryJournal());
+  const p = await s.createProject({ title: 'Gedächtnis' });
+  const e = await s.saveMemory(p.id, { art: 'person', name: 'Marco', status: 'autor', quelle: 'autor', beschreibung: 'Bruder' });
+  await s.saveMemory(p.id, Object.assign({}, e, { beschreibung: 'älterer Bruder' }));
+  await s.updateProject(p.id, { stil: { text: 'kurze Sätze' } });
+  const cid = (await s.getProject(p.id)).order[0];
+  await s.updateChapter(cid, { summary: 'Kindheit', summaryHash: 'x', words: 999999 });
+  const h = (await s.listChapters(p.id))[0];
+  assert.equal(h.summary, 'Kindheit');
+  assert.notEqual(h.words, 999999, 'nur erlaubte Felder');
+  const list = await s.listMemory(p.id);
+  assert.equal(list.length, 1); assert.equal(list[0].beschreibung, 'älterer Bruder');
+  const file = JSON.stringify(await s.exportProject(p.id));
+  const { meta, warnings } = await s.importProject(file);
+  assert.equal(warnings.length, 0);
+  const m2 = await s.listMemory(meta.id);
+  assert.equal(m2.length, 1); assert.equal(m2[0].name, 'Marco'); assert.notEqual(m2[0].id, e.id);
+  assert.equal((await s.getProject(meta.id)).stil.text, 'kurze Sätze');
+  await s.deleteMemory(list[0].id);
+  assert.equal((await s.listMemory(p.id)).length, 0);
+});
