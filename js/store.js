@@ -479,7 +479,9 @@
       title: project.meta.title, subtitle: project.meta.subtitle, author: project.meta.author, goal: project.meta.goal,
       chapters: project.chapters, notes: project.notes
     });
-    if (project.meta.stil) await this.updateProject(meta.id, { stil: project.meta.stil });
+    const extra = {};
+    ['stil', 'satz', 'geburtsjahr'].forEach(k => { if (project.meta[k]) extra[k] = project.meta[k]; });
+    if (Object.keys(extra).length) Object.assign(meta, await this.updateProject(meta.id, extra));
     for (const e of (project.memory || [])) { const c = Object.assign({}, e); delete c.id; delete c.pid; await this.saveMemory(meta.id, c); }
     return { meta, warnings };
   };

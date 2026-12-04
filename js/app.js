@@ -10,7 +10,7 @@
   /* ---------- Einstellungen (nur Bequemlichkeit, kein Manuskript) ---------- */
   const PREF_KEY = 'wortwerk-prefs';
   const prefs = Object.assign({ mode: 'auto', fs: 19, lh: 1.7, measure: 38, dim: false, typewriter: false, sessionGoal: 0,
-    side: true, cmds: true, fillers: true, repeats: true, keepRaw: false, voice: '', rate: 1, last: {}, kiMode: 'vorschlaege', dictKiMode: 'formatieren', dictAuto: true, kiConsent: false, lekRolle: 'korrektor', lekInt: 'behutsam' }, (() => {
+    side: true, cmds: true, fillers: true, repeats: true, keepRaw: false, voice: '', rate: 1, last: {}, kiMode: 'vorschlaege', dictKiMode: 'formatieren', dictAuto: true, kiConsent: false, lekRolle: 'korrektor', lekInt: 'behutsam', satzZoom: 300, satzRahmen: false }, (() => {
     try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch (e) { return {}; }
   })());
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { } };
@@ -1457,9 +1457,9 @@
     if (tab === 'sicherheit') {
       const integ = st.integrity;
       body.innerHTML = `<h4>Speicherort</h4><p class="hint">${esc(st.storageNote)}</p>${st.lastDailyInfo ? '<p class="hint">' + esc(st.lastDailyInfo) + '</p>' : ''}
-        <h4>Export</h4><p class="hint">Die Projektdatei (.wortwerk) enthält alles: Kapitel, Notizen, Gedanken. Lege sie zusätzlich in iCloud Drive ab, so hast du eine unabhängige Sicherung.</p>
+        <h4>Export</h4><p class="hint">Die Projektdatei (.wortwerk.json) enthält alles: Kapitel, Notizen, Gedanken, Buchgedächtnis, Satzeinstellungen. Lege sie zusätzlich in iCloud Drive ab, so hast du eine unabhängige Sicherung.</p>
         <div class="row"><button class="btn primary" data-x="wortwerk">Projektdatei</button><button class="btn" data-x="md">Markdown</button><button class="btn" data-x="txt">Text</button><button class="btn" data-x="html">HTML</button></div>
-        <h4>Import</h4><p class="hint">Eine .wortwerk-Datei wird als neues Buch angelegt, nichts wird überschrieben. Text- und Markdown-Dateien werden als neues Kapitel eingefügt.</p>
+        <h4>Import</h4><p class="hint">Eine Projektdatei (.wortwerk.json oder ältere .wortwerk) wird als neues Buch angelegt, nichts wird überschrieben. Text- und Markdown-Dateien werden als neues Kapitel eingefügt.</p>
         <div class="row"><button class="btn" id="impHere">Datei importieren</button></div>
         <h4>Integrität</h4><div id="integ">${integ ? (integ.ok ? '<p class="check">Alle ' + integ.chapters + ' Kapitel geprüft: in Ordnung.</p>' : integ.problems.map(p => '<p class="check bad">' + esc((p.title ? '«' + p.title + '»: ' : '') + p.reason) + '</p>').join('')) : '<p class="hint">Noch nicht geprüft.</p>'}</div>
         <div class="row"><button class="btn" id="integRun">Jetzt prüfen</button>${integ && integ.problems.some(p => p.fix === 'order' || /Reihenfolge/.test(p.reason)) ? '<button class="btn" id="integFix">Reihenfolge reparieren</button>' : ''}</div>`;
@@ -1502,6 +1502,22 @@
   }
 
   /* ---------- Export / Import ---------- */
+  /* Datei über die Claude-Downloads übergeben. Ergebnis: 'saved' | 'declined' | 'failed' */
+  async function saveFile(name, data) {
+    if (!st.dl) return 'failed';
+    try {
+      await st.dl.save({ filename: name, data });
+      toast('«' + name + '» wurde übergeben. Wähle den Speicherort, z. B. iCloud Drive.');
+      return 'saved';
+    } catch (e) {
+      const c = e && e.code;
+      if (c === 'declined') { toast('Speichern abgebrochen.'); return 'declined'; }
+      if (c === 'rate_limited') { toast('Ein Speicherdialog ist schon offen. Bitte kurz warten und erneut versuchen.'); return 'declined'; }
+      if (c === 'host_unavailable') { toast('Diese App-Ansicht kann keine Dateien speichern. Öffne Wortwerk im Browser oder auf dem Mac.'); return 'declined'; }
+      return 'failed';
+    }
+  }
+
   async function exportAs(kind, pid) {
     pid = pid || st.pid;
     if (pid === st.pid) await flush();
@@ -1510,7 +1526,7 @@
     const base = (file.meta.title || 'Buch').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 80) || 'Buch';
     const stamp = C.dayKey(Date.now());
     let data, name;
-    if (kind === 'wortwerk') { data = JSON.stringify(file, null, 1); name = base + ' ' + stamp + '.wortwerk'; }
+    if (kind === 'wortwerk') { data = JSON.stringify(file, null, 1); name = base + ' ' + stamp + '.wortwerk.json'; }
     if (kind === 'md') { data = '# ' + file.meta.title + '\n\n' + file.chapters.map(c => '## ' + c.title + '\n\n' + C.htmlToMarkdown(c.html)).join('\n\n') + '\n'; name = base + '.md'; }
     if (kind === 'txt') { data = file.meta.title.toUpperCase() + '\n\n\n' + file.chapters.map(c => c.title + '\n\n' + C.htmlToText(c.html)).join('\n\n\n') + '\n'; name = base + '.txt'; }
     if (kind === 'html') {
@@ -1518,10 +1534,8 @@
         (file.meta.author ? '<p style="text-indent:0"><em>' + esc(file.meta.author) + '</em></p>' : '') + file.chapters.map(c => '<h2>' + esc(c.title) + '</h2>' + c.html).join('') + '</body></html>';
       name = base + '.html';
     }
-    if (st.dl) {
-      try { await st.dl.save({ filename: name, data }); toast('«' + name + '» wurde übergeben. Wähle im Dialog den Speicherort, z. B. iCloud Drive.'); return; }
-      catch (e) { if (e && e.code && /declin|cancel|dismiss/i.test(e.code)) { toast('Speichern abgebrochen.'); return; } }
-    }
+    const r = await saveFile(name, data);
+    if (r !== 'failed') return;
     const node = document.createElement('pre'); node.textContent = data.length > 200000 ? data.slice(0, 200000) + '\n…' : data;
     const ok = await dialog({ title: 'Export: ' + name, text: 'Herunterladen ist hier nicht verfügbar. Du kannst den Inhalt kopieren und als Datei speichern.', node, okText: 'Kopieren', cancelText: 'Schliessen' });
     if (ok) { try { await navigator.clipboard.writeText(data); toast('Kopiert.'); } catch (e) { toast('Kopieren wurde vom Browser verweigert.'); } }
@@ -1565,6 +1579,197 @@
     m.querySelector('button')?.focus();
   }
 
+  /* ---------- Buchsatz und PDF ---------- */
+  const SATZ = window.WWSatz;
+  const S_FEAT = SATZ.FEATURES;
+  const sz = { libs: null, fonts: {}, env: {}, layout: null, book: null, busy: false, timer: 0, obs: null, dirtyText: true };
+  const FONTFILES = { literata: 'Literata', garamond: 'EBGaramond' };
+  const STYLES = { r: '400-normal', i: '400-italic', b: '600-normal', bi: '600-italic' };
+  const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Programmteil konnte nicht geladen werden: ' + src)); document.head.append(s); });
+
+  async function satzLibs() {
+    if (sz.libs) return sz.libs;
+    if (!window.PDFLib) await loadScript('vendor/pdf-lib.min.js');
+    if (!window.fontkit) await loadScript('vendor/fontkit.umd.min.js');
+    if (!window.createHyphenator) await loadScript('vendor/hyphen.js');
+    if (!window.hyphenationPatternsDe1996) await loadScript('vendor/hyphen-de-1996.js');
+    sz.libs = { PDFLib: window.PDFLib, fontkit: window.fontkit, hyph: window.createHyphenator(window.hyphenationPatternsDe1996) };
+    return sz.libs;
+  }
+  async function satzFonts(family) {
+    if (sz.fonts[family]) return sz.fonts[family];
+    const libs = await satzLibs();
+    const bytes = {}, kit = {};
+    for (const [k, f] of Object.entries(STYLES)) {
+      const res = await fetch('fonts/' + FONTFILES[family] + '-' + f + '.ttf');
+      if (!res.ok) throw new Error('Schrift konnte nicht geladen werden.');
+      bytes[k] = new Uint8Array(await res.arrayBuffer());
+      kit[k] = libs.fontkit.create(bytes[k]);
+      try { const ff = new FontFace('WWS-' + family + '-' + k, bytes[k].slice(0)); await ff.load(); document.fonts.add(ff); } catch (e) { /* Vorschau fällt auf Systemschrift zurück */ }
+    }
+    const cache = new Map();
+    const measure = (t, s, size) => {
+      const key = s + '\u0001' + t; let w = cache.get(key);
+      if (w == null) { const f = kit[s] || kit.r; let a = 0; for (const g of f.layout(t, S_FEAT).glyphs) a += g.advanceWidth; w = a / f.unitsPerEm; cache.set(key, w); }
+      return w * size;
+    };
+    sz.fonts[family] = { bytes, kit, env: { measure, hyph: libs.hyph, hasGlyph: (ch, s) => (kit[s] || kit.r).hasGlyphForCodePoint(ch.codePointAt(0)) } };
+    return sz.fonts[family];
+  }
+  const satzSettings = () => Object.assign(SATZ.defaults(st.meta.satz && st.meta.satz.format), st.meta.satz || {});
+
+  async function collectBook() {
+    await flush();
+    const chapters = [];
+    for (const id of st.meta.order) {
+      const r = await st.store.loadChapter(id);
+      chapters.push({ title: r.header.title, blocks: SATZ.htmlToBlocks(r.html || '') });
+    }
+    return { title: st.meta.title, subtitle: st.meta.subtitle, author: st.meta.author, chapters };
+  }
+
+  async function openSatz() {
+    if (!st.pid) return;
+    $('#satz').classList.remove('hidden');
+    $('#studio').classList.add('hidden');
+    sz.dirtyText = true;
+    $('#satzZoom').value = prefs.satzZoom || 300; $('#satzFrame').checked = !!prefs.satzRahmen;
+    renderSatzPanel();
+    await relayout();
+  }
+  function closeSatz() { $('#satz').classList.add('hidden'); $('#studio').classList.remove('hidden'); if (sz.obs) sz.obs.disconnect(); $('#satzPages').innerHTML = ''; sz.layout = null; }
+
+  async function relayout() {
+    const s = satzSettings();
+    sz.busy = true; $('#satzState').textContent = 'Wird gesetzt …'; $('#satzPdf').disabled = true;
+    try {
+      const fonts = await satzFonts(s.schrift);
+      if (sz.dirtyText || !sz.book) { sz.book = await collectBook(); sz.dirtyText = false; }
+      await new Promise(r => setTimeout(r, 20));
+      const t0 = performance.now();
+      sz.layout = SATZ.layoutBook(sz.book, s, fonts.env);
+      sz.ms = Math.round(performance.now() - t0);
+      renderSatzPages(); renderSatzReport();
+      $('#satzState').textContent = sz.layout.pages.length + ' Seiten';
+      $('#satzPdf').disabled = false;
+    } catch (e) {
+      $('#satzState').textContent = 'Satz nicht möglich';
+      $('#satzReport').innerHTML = '<p class="check bad">' + esc(e.message) + '</p>';
+    } finally { sz.busy = false; }
+  }
+  function scheduleRelayout() { clearTimeout(sz.timer); sz.timer = setTimeout(relayout, 350); }
+
+  function saveSatz(patch) {
+    st.meta.satz = Object.assign(satzSettings(), patch);
+    clearTimeout(sz.saveT); sz.saveT = setTimeout(() => st.store.updateProject(st.pid, { satz: st.meta.satz }).then(m => { st.meta = Object.assign(m, { satz: st.meta.satz }); }).catch(() => toast('Einstellungen konnten nicht gesichert werden.')), 600);
+    scheduleRelayout();
+  }
+
+  function renderSatzPanel() {
+    const s = satzSettings();
+    const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+    const sizes = []; for (let x = 9; x <= 13; x += 0.25) sizes.push(x);
+    const cb = (k, l) => `<label class="opt"><input type="checkbox" data-k="${k}" ${s[k] ? 'checked' : ''}><span>${l}</span></label>`;
+    const num = (k, l, min, max, step) => `<label class="field"><span>${l}</span><input type="number" data-k="${k}" data-num min="${min}" max="${max}" step="${step}" value="${esc(s[k])}"></label>`;
+    $('#satzPanel').innerHTML = `
+      <h4>Format und Schrift</h4>
+      <label class="field"><span>Buchformat</span><select data-k="format">${Object.entries(SATZ.FORMATE).map(([k, f]) => opt(k, f.name, s.format)).join('')}</select></label>
+      <label class="field"><span>Schrift</span><select data-k="schrift">${Object.entries(SATZ.SCHRIFTEN).map(([k, l]) => opt(k, l, s.schrift)).join('')}</select></label>
+      <div class="two"><label class="field"><span>Grösse (pt)</span><select data-k="size" data-num>${sizes.map(x => opt(x, String(x).replace('.', ','), s.size)).join('')}</select></label>
+      ${num('lead', 'Zeilenabstand (pt)', 10, 20, 0.1)}</div>
+      ${cb('blocksatz', 'Blocksatz')}${cb('trennung', 'Silbentrennung (deutsche Regeln)')}
+      ${num('einzug', 'Erstzeileneinzug (Geviert)', 0, 3, 0.25)}
+      <h4>Ränder (mm)</h4>
+      <div class="two">${num('innen', 'Innen (Bund)', 8, 40, 0.5)}${num('aussen', 'Aussen', 8, 40, 0.5)}${num('oben', 'Oben', 8, 40, 0.5)}${num('unten', 'Unten', 8, 40, 0.5)}</div>
+      <h4>Kapitel und Seiten</h4>
+      ${cb('kapitelRechts', 'Kapitel beginnen auf einer rechten Seite')}${cb('kapitelNummer', 'Kapitelnummer über dem Titel')}
+      <label class="field"><span>Abstand vor dem Kapiteltitel: <b>${Math.round(s.kapitelAbstand * 100)} %</b> der Seite</span><input type="range" data-k="kapitelAbstand" data-num min="0.08" max="0.4" step="0.02" value="${s.kapitelAbstand}"></label>
+      ${cb('kolumnentitel', 'Kolumnentitel (links Buchtitel, rechts Kapitel)')}
+      <label class="field"><span>Seitenzahl</span><select data-k="seitenzahl">${opt('unten-mitte', 'Unten in der Mitte', s.seitenzahl)}${opt('aussen-unten', 'Unten aussen', s.seitenzahl)}${opt('aussen-oben', 'Oben aussen', s.seitenzahl)}</select></label>
+      <label class="field"><span>Szenentrenner</span><select data-k="szene">${opt('* * *', '* * *', s.szene)}${opt('⁂', '⁂', s.szene)}${opt('·  ·  ·', '·  ·  ·', s.szene)}${opt('leer', 'Leerzeile', s.szene)}</select></label>
+      <h4>Titelei</h4>
+      ${cb('schmutztitel', 'Schmutztitel')}${cb('titelseite', 'Titelseite')}${cb('impressum', 'Impressum auf der Rückseite')}${cb('inhalt', 'Inhaltsverzeichnis')}
+      <label class="field"><span>Widmung (optional)</span><input data-k="widmung" value="${esc(s.widmung)}"></label>
+      <div class="two"><label class="field"><span>Jahr</span><input data-k="jahr" value="${esc(s.jahr)}"></label><label class="field"><span>ISBN (falls vorhanden)</span><input data-k="isbn" value="${esc(s.isbn)}"></label></div>
+      <label class="field"><span>Weitere Angaben im Impressum</span><textarea class="area" data-k="impressumText" placeholder="z. B. Lektorat, Umschlaggestaltung, Verlag">${esc(s.impressumText)}</textarea></label>
+      <div class="row"><button class="btn" id="satzReset">Format-Standard wiederherstellen</button></div>`;
+    $('#satzPanel').oninput = $('#satzPanel').onchange = e => {
+      const el = e.target, k = el.dataset.k; if (!k) return;
+      if (e.type === 'input' && (el.tagName === 'SELECT' || el.type === 'checkbox')) return;
+      let v = el.type === 'checkbox' ? el.checked : el.value;
+      if (el.hasAttribute('data-num')) { v = parseFloat(String(v).replace(',', '.')); if (!isFinite(v)) return; const mn = +el.min, mx = +el.max; if (el.min !== '' && v < mn) return; if (el.max !== '' && v > mx) return; }
+      if (k === 'format') { const d = SATZ.defaults(v); saveSatz({ format: v, size: d.size, lead: d.lead, innen: d.innen, aussen: d.aussen, oben: d.oben, unten: d.unten }); renderSatzPanel(); return; }
+      if (k === 'size') { saveSatz({ size: v, lead: Math.round(v * 1.34 * 10) / 10 }); renderSatzPanel(); return; }
+      saveSatz({ [k]: v });
+      if (k === 'kapitelAbstand') el.closest('label').querySelector('b').textContent = Math.round(v * 100) + ' %';
+    };
+    $('#satzReset').onclick = () => { const d = SATZ.defaults(s.format); saveSatz({ size: d.size, lead: d.lead, innen: d.innen, aussen: d.aussen, oben: d.oben, unten: d.unten, einzug: d.einzug, kapitelAbstand: d.kapitelAbstand }); renderSatzPanel(); };
+  }
+
+  function pageSvg(p) {
+    const L = sz.layout, fam = L.settings.schrift;
+    const t = p.items.map(it => `<text x="${it.x.toFixed(2)}" y="${it.y.toFixed(2)}" font-size="${it.size.toFixed(2)}" font-family="WWS-${fam}-${it.s}, ${it.s.includes('i') ? 'serif' : 'serif'}"${it.s.includes('i') ? ' font-style="italic"' : ''}${it.s.includes('b') ? ' font-weight="600"' : ''}>${esc(it.t)}</text>`).join('');
+    return `<svg viewBox="0 0 ${L.geo.W.toFixed(2)} ${L.geo.H.toFixed(2)}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Seite ${p.no}">${prefs.satzRahmen ? `<rect class="spiegel" x="${p.no % 2 ? L.geo.inner : L.geo.outer}" y="${L.geo.top}" width="${L.geo.textW}" height="${L.geo.firstBase + (L.geo.nLines - 1) * L.geo.lead - L.geo.top + L.geo.lead * 0.3}"/>` : ''}${t}</svg>`;
+  }
+  function renderSatzPages() {
+    const L = sz.layout, host = $('#satzPages');
+    const keep = host.scrollTop;
+    if (sz.obs) sz.obs.disconnect();
+    const spreads = [[null, L.pages[0]]];
+    for (let i = 1; i < L.pages.length; i += 2) spreads.push([L.pages[i], L.pages[i + 1] || null]);
+    const ratio = (L.geo.H / L.geo.W).toFixed(4);
+    host.style.setProperty('--pw', (prefs.satzZoom || 300) + 'px');
+    host.innerHTML = spreads.map(sp => `<div class="spread">${sp.map(p => p ? `<figure class="page" data-no="${p.no}" style="aspect-ratio:1/${ratio}"><div class="pg"></div><figcaption>${p.kind === 'leer' ? 'Vakat · ' : ''}${p.no}</figcaption></figure>` : `<div class="page none" style="aspect-ratio:1/${ratio}"></div>`).join('')}</div>`).join('');
+    sz.obs = new IntersectionObserver(es => es.forEach(e => {
+      if (!e.isIntersecting) return;
+      const f = e.target, p = sz.layout && sz.layout.pages[+f.dataset.no - 1];
+      if (p && !f.dataset.done) { f.querySelector('.pg').innerHTML = pageSvg(p); f.dataset.done = '1'; }
+    }), { root: host, rootMargin: '600px 0px' });
+    host.querySelectorAll('figure.page').forEach(f => sz.obs.observe(f));
+    host.scrollTop = keep;
+  }
+
+  function renderSatzReport() {
+    const L = sz.layout, r = L.report, s = L.settings, f = SATZ.FORMATE[s.format];
+    const words = sz.book.chapters.reduce((a, c) => a + c.blocks.reduce((b, k) => b + C.countWords(k.runs.map(x => x.t).join('')), 0), 0);
+    const items = [];
+    items.push(['ok', L.pages.length + ' Seiten, ' + fmt(words) + ' Wörter, ' + f.name + ', ' + L.geo.nLines + ' Zeilen je Seite. Gesetzt in ' + (sz.ms / 1000).toFixed(1).replace('.', ',') + ' s.']);
+    items.push([r.ueberlang ? 'bad' : 'ok', r.ueberlang ? r.ueberlang + ' Zeilen ragen über den Satzspiegel hinaus (sehr lange Wörter oder Adressen). Bitte im Text prüfen.' : 'Keine Zeile ragt über den Satzspiegel hinaus.']);
+    items.push(['ok', 'Schusterjungen und Hurenkinder: ' + (r.schusterjungen + r.hurenkinder ? (r.schusterjungen + r.hurenkinder === 1 ? '1 Fall' : (r.schusterjungen + r.hurenkinder) + ' Fälle') + ' durch Umbruch vermieden' : 'keine aufgetreten') + '.']);
+    if (r.kurzseiten) items.push(['info', r.kurzseiten + ' Seiten enden dadurch eine Zeile früher oder am Kapitelende. Das ist im Buchsatz üblich.']);
+    if (r.locker) items.push(['info', r.locker + ' Zeilen mit weiten Wortabständen. Ein etwas kleinerer Schriftgrad oder schmalere Ränder verringern sie.']);
+    if (r.fehlendeZeichen.length) items.push(['bad', 'Diese Zeichen fehlen in der Schrift und würden als Kästchen gedruckt: ' + r.fehlendeZeichen.map(c => '«' + c + '» (U+' + c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + ')').join(', ') + '. Bitte im Text ersetzen oder entfernen.']);
+    if (L.pages.length % 4) items.push(['info', 'Die Seitenzahl ist nicht durch 4 teilbar. Viele Druckverfahren arbeiten mit Bogen; ob Leerseiten ergänzt werden müssen, sagt dir die Druckerei.']);
+    $('#satzReport').innerHTML = '<h4>Satzprüfung</h4>' + items.map(([k, t]) => '<p class="check ' + (k === 'bad' ? 'bad' : k === 'info' ? 'info' : '') + '">' + esc(t) + '</p>').join('') +
+      '<p class="hint">Das PDF ist ein Innenteil mit eingebetteten Schriften im Endformat, ohne Beschnittzugabe und Schnittmarken. Ob es den Anforderungen einer bestimmten Druckerei entspricht (z. B. PDF/X, Farbprofil, Beschnitt), prüft Wortwerk nicht. Bitte vor dem Druck mit der Druckerei abklären.</p>';
+  }
+
+  async function makePdf() {
+    if (!sz.layout || sz.busy) return;
+    const btn = $('#satzPdf'); btn.disabled = true;
+    const L = sz.layout;
+    try {
+      const fonts = await satzFonts(L.settings.schrift);
+      const bytes = await SATZ.renderPdf(L, sz.libs, { r: fonts.bytes.r.slice(0), i: fonts.bytes.i.slice(0), b: fonts.bytes.b.slice(0), bi: fonts.bytes.bi.slice(0) }, {
+        title: st.meta.title, subtitle: st.meta.subtitle, author: st.meta.author,
+        onPage: async (n, total) => { if (n % 25 === 0) { $('#satzState').textContent = 'PDF: Seite ' + n + ' von ' + total + ' …'; await new Promise(r => setTimeout(r, 0)); } }
+      });
+      $('#satzState').textContent = L.pages.length + ' Seiten';
+      const base = (st.meta.title || 'Buch').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 80) || 'Buch';
+      const name = base + ' – Innenteil ' + SATZ.FORMATE[L.settings.format].w + 'x' + SATZ.FORMATE[L.settings.format].h + '.pdf';
+      sz.lastPdf = bytes;
+      const r = await saveFile(name, new Blob([bytes], { type: 'application/pdf' }));
+      if (r === 'failed') dialog({ title: 'PDF erstellt, aber nicht gespeichert', text: 'Das PDF (' + Math.round(bytes.length / 1024) + ' KB) wurde erzeugt, aber diese Ansicht kann keine Dateien speichern. Öffne Wortwerk in der Claude-App oder im Browser und versuche es dort.', cancelText: null });
+    } catch (e) { toast('PDF konnte nicht erstellt werden. Dein Text ist unverändert.'); console.warn('PDF-Fehler', e && e.name); }
+    finally { btn.disabled = false; }
+  }
+
+  $('#satzBtn').onclick = openSatz;
+  $('#satzBack').onclick = closeSatz;
+  $('#satzPdf').onclick = makePdf;
+  $('#satzZoom').oninput = e => { prefs.satzZoom = +e.target.value; savePrefs(); $('#satzPages').style.setProperty('--pw', prefs.satzZoom + 'px'); };
+  $('#satzFrame').onchange = e => { prefs.satzRahmen = e.target.checked; savePrefs(); renderSatzPages(); };
+
   /* ---------- Befehlspalette ---------- */
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const K = s => mac ? s : s.replace(/⌘/g, 'Strg+').replace(/⇧/g, 'Umschalt+').replace(/⌥/g, 'Alt+');
@@ -1590,7 +1795,8 @@
     ['Versionen anzeigen', '', () => openAside('versionen')],
     ['Gedankenablage', '', () => openAside('gedanken')],
     ['Kapitelnotizen', '', () => openAside('notizen')],
-    ['Projekt exportieren (.wortwerk)', '', () => exportAs('wortwerk')],
+    ['Buchsatz und PDF', '⌘⇧B', openSatz],
+    ['Projektdatei exportieren (.wortwerk.json)', '', () => exportAs('wortwerk')],
     ['Als Markdown exportieren', '', () => exportAs('md')],
     ['Integrität prüfen', '', () => openAside('sicherheit')],
     ['Ansicht und Schrift', '', () => openAside('ansicht')],
@@ -1651,6 +1857,7 @@
     if (mod && e.shiftKey && k === 'l') { e.preventDefault(); toggleSide(); return; }
     if (mod && e.shiftKey && k === 'p') { e.preventDefault(); runCheck('auswahl'); return; }
     if (mod && e.shiftKey && k === 'k') { e.preventDefault(); openAside('lektorat'); return; }
+    if (mod && e.shiftKey && k === 'b') { e.preventDefault(); openSatz(); return; }
     if (mod && e.shiftKey && k === 'm') { e.preventDefault(); openAside('gedaechtnis'); return; }
     if (mod && e.shiftKey && k === 'e') { e.preventDefault(); st.asideTab ? closeAside() : openAside('gedanken'); return; }
     if (mod && e.shiftKey && k === 'n') { e.preventDefault(); addChapter(); return; }

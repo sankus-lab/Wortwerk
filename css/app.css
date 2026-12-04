@@ -285,3 +285,34 @@ input[type=range] { accent-color: var(--forest); width: 100%; }
 .mlist .acts { gap: 4px 12px; font-size: 13.5px; }
 .mlist .acts .k:empty { display: none; }
 .mlist .acts .link { padding: 2px 0; }
+
+/* ---------- Phase 4: Buchsatz ---------- */
+#satz { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+#satz .top .btn { margin-left: 6px; }
+#satz .zoom { display: flex; align-items: center; gap: 6px; color: var(--soft); }
+#satz .zoom svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+#satz .zoom input { width: 110px; accent-color: var(--forest); }
+.opt.slim { margin: 0 6px; font-size: 13px; }
+.satzbody { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: 0; }
+.satzside { overflow: auto; padding: 6px 18px 40px; border-right: 1px solid var(--line); background: var(--panel, var(--bg)); }
+.satzside .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.satzside .two .field { margin: 6px 0; }
+.satzside .field input, .satzside .field select { width: 100%; min-width: 0; color: var(--ink); font: inherit; font-size: 15px; }
+.satzside .area { min-height: 64px; }
+.check.info { color: var(--soft); }
+.satzpages { overflow: auto; padding: 28px 24px 80px; background: color-mix(in srgb, var(--bg) 86%, #000 14%); --pw: 300px; }
+.spread { display: flex; justify-content: center; gap: 2px; margin: 0 auto 26px; }
+.page { width: var(--pw); margin: 0; position: relative; }
+.page .pg { background: #fffdf8; box-shadow: 0 1px 2px rgba(0,0,0,.12), 0 6px 18px rgba(0,0,0,.14); width: 100%; height: 100%; }
+.page.none { visibility: hidden; }
+.page svg { display: block; width: 100%; height: 100%; font-kerning: none; text-rendering: geometricPrecision; }
+.page svg text { fill: #1b1a17; }
+.page svg .spiegel { fill: none; stroke: #8fa58c; stroke-width: .4; stroke-dasharray: 2 2; }
+.page figcaption { position: absolute; bottom: -20px; left: 0; right: 0; text-align: center; font-size: 12px; color: var(--soft); }
+.spread .page:first-child .pg { box-shadow: -1px 1px 2px rgba(0,0,0,.12), -6px 6px 18px rgba(0,0,0,.14), inset -10px 0 14px -12px rgba(0,0,0,.25); }
+.spread .page:last-child .pg { box-shadow: 1px 1px 2px rgba(0,0,0,.12), 6px 6px 18px rgba(0,0,0,.14), inset 10px 0 14px -12px rgba(0,0,0,.25); }
+@media (max-width: 760px) {
+  .satzbody { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .satzside { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
+  .satzpages { --pw: 150px !important; padding: 16px 8px; }
+}

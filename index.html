@@ -48,6 +48,7 @@
     <button class="ico" id="dictBtn" title="Diktieren (⌘⇧D)" aria-label="Diktieren"><svg viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21"/></svg></button>
     <button class="ico hidden" id="kiBtn" title="Prüfen (⌘⇧P)" aria-label="Text prüfen"><svg viewBox="0 0 24 24"><path d="M4 19.5l3.5-1 10-10-2.5-2.5-10 10zM13.5 7.5l2.5 2.5M14 19.5h6"/></svg></button>
     <button class="ico" id="readBtn" title="Vorlesen (⌘⇧R)" aria-label="Vorlesen"><svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/></svg></button>
+    <button class="ico" id="satzBtn" title="Buchsatz und PDF (⌘⇧B)" aria-label="Buchsatz und PDF"><svg viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/></svg></button>
     <button class="ico" id="findBtn" title="Suchen und Ersetzen (⌘F)" aria-label="Suchen"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button>
     <button class="ico" id="focusBtn" title="Fokusmodus (⌘⇧F)" aria-label="Fokusmodus"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     <button class="ico" id="asideBtn" title="Werkzeuge (⌘⇧E)" aria-label="Werkzeuge"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M15 4.5v15"/></svg></button>
@@ -117,6 +118,20 @@
 <div class="hotzone hidden" id="hotzone"></div>
 <div class="progress hidden" id="progress"></div>
 <div class="session hidden" id="session"></div>
+<section id="satz" class="hidden" aria-label="Buchsatz">
+  <div class="top">
+    <button class="ico" id="satzBack" title="Zurück zum Schreiben" aria-label="Zurück zum Schreiben"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="title"><b>Buchsatz</b><span id="satzState"></span></div>
+    <label class="zoom hide-s" title="Grösse der Vorschau"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5M8.5 11h5M11 8.5v5"/></svg><input type="range" id="satzZoom" min="160" max="560" step="20" aria-label="Vorschaugrösse"></label>
+    <label class="opt slim hide-s"><input type="checkbox" id="satzFrame"><span>Satzspiegel zeigen</span></label>
+    <button class="btn primary" id="satzPdf" disabled>PDF erstellen</button>
+  </div>
+  <div class="satzbody">
+    <aside class="satzside"><div id="satzPanel"></div><div id="satzReport"></div></aside>
+    <div class="satzpages" id="satzPages"></div>
+  </div>
+</section>
+
 <input type="file" id="fileIn" class="hidden" accept=".wortwerk,.json,.txt,.md,text/plain,text/markdown,application/json">
 <div id="layer"></div>
 
@@ -124,6 +139,7 @@
 <script src="js/store.js"></script>
 <script src="js/ki.js"></script>
 <script src="js/lektorat.js"></script>
+<script src="js/satz.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

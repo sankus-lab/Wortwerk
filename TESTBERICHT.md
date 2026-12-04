@@ -84,3 +84,36 @@ Regression: `ui.e2e.js` 19 von 19, `ki.e2e.js` 18 von 18.
   automatisches Übernehmen) greifen unabhängig davon, wie gut die Antworten sind.
 - Analyse sehr langer Kapitel mit der echten KI (Aufteilung in Teile zu 24 000 Zeichen ist programmiert, aber nur mit der Attrappe geprüft).
 - Die Erkennung persönlicher Daten findet typische Muster, nicht jede Angabe. Sie ersetzt keine eigene Durchsicht.
+
+# Testbericht Phase 4 (4. Dezember 2026): Buchsatz und PDF
+
+## Durchgeführt und bestanden
+Automatisiert (`node --test tests/`): 45 von 45, davon neu 8 in `tests/satz.test.js` mit echten Schriftmetriken und echter Silbentrennung
+- Editor-HTML wird korrekt in Absätze, Zwischentitel, Zitate, Szenentrenner und Auszeichnungen zerlegt.
+- Silbentrennung nach deutschen Regeln (Muster de-1996), mindestens 2 Zeichen vor und 3 nach der Trennung, keine Abkürzungen.
+- Blocksatz nach Knuth-Plass: jede Zeile ausser der letzten endet exakt am Satzspiegel (Abweichung < 0,05 pt), keine überlangen Zeilen.
+- Ein Gedankenstrich beginnt nie eine Zeile.
+- Ganzes Buch: Titelei, Kapitel auf rechten Seiten, Inhaltsverzeichnis mit richtigen Seitenzahlen, Kolumnentitel, Vakatseiten leer,
+  aller Text im Satzspiegel; jeder über eine Seite umbrochene Absatz hat auf beiden Seiten mindestens zwei Zeilen.
+- PDF: gültig, Text Zeichen für Zeichen korrekt (pdftotext) und Sichtprüfung über gerenderte Druckfarbe für Literata und EB Garamond.
+- 150 000 Wörter in 60 Kapiteln: 606 Seiten in unter einer Sekunde gesetzt. Zusätzlich von Hand: ein 800-seitiges PDF in 6 Sekunden (Node).
+
+Browser (`node tests/satz.e2e.js`): 16 von 16
+- Vorschau, Formatwechsel, Schriftwechsel, Widmung, Satzspiegel-Anzeige, Einstellungen nach Neuladen gespeichert.
+- Satzprüfung meldet fehlende Zeichen (Emoji) mit Unicode-Nummer.
+- PDF: gleiche Seitenzahl wie Vorschau, exakt 148 × 210 mm, Titel und Autor in den Metadaten, Schriften eingebettet.
+- In der echten Claude-Ansicht geprüft: Bibliotheken und Schriften laden, Vorschau zeichnet, keine Fehler.
+
+## Gefunden und behoben
+- Die Teilmengen-Einbettung der Schrift (pdf-lib) liess bei EB Garamond die meisten Buchstaben weg; die Textschicht war trotzdem
+  korrekt, ein reiner Texttest hätte es nicht bemerkt. Jetzt wird die ganze Schrift eingebettet; ein Bildtest wacht darüber.
+- Ligaturen wurden falsch übertragen («schaff' st»). Ligaturen und Unterschneidung sind nun für Messung und PDF gleich ausgeschaltet.
+- Die Projektdatei hiess «.wortwerk»; die Claude-Downloads erlauben diese Endung nicht. Sie heisst jetzt «.wortwerk.json»
+  (der Inhalt ist JSON); der Import nimmt beide Endungen an.
+
+## Nicht getestet, ehrlich festgehalten
+- Druckerei-Tauglichkeit: kein PDF/X, kein Farbprofil, keine Beschnittzugabe oder Schnittmarken. Wortwerk verspricht das nicht und
+  sagt es in der Satzprüfung.
+- Ausdruck auf Papier und Öffnen in Acrobat auf dem Mac.
+- PDF-Erzeugung eines sehr grossen Buches im Browser (gemessen nur in Node: 800 Seiten in 6 Sekunden).
+- Optischer Randausgleich, Ligaturen und Kapitälchen sind nicht umgesetzt.
