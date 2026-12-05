@@ -125,6 +125,7 @@
     window.claude.use('sample').then(s => { st.sample = s; $('#kiBtn').classList.toggle('hidden', !s); }).catch(() => {});
     window.claude.use('desktop').then(async d => {
       st.desktop = d;
+      if (d && d.window && d.Menu) setupMacApp(d).catch(() => {});
       if (!d || !d.install) return;
       const s = await d.install.state().catch(() => 'unavailable');
       const b = $('#installApp');
@@ -134,7 +135,7 @@
 
   /* ---------- Bibliothek ---------- */
   async function showLibrary() {
-    if (st.pid) await flush();
+    if (st.pid) { await flush(); if (prefs.backup && prefs.backup.on) await macBackup(true).catch(() => {}); }
     stopReading(); stopDictation();
     st.pid = null; st.cid = null;
     $('#studio').classList.add('hidden'); $('#library').classList.remove('hidden');
@@ -228,7 +229,7 @@
     let meta;
     try { meta = await st.store.getProject(pid); } catch (e) { toast('Das Buch konnte nicht geöffnet werden.'); return; }
     if (!meta) return;
-    st.pid = pid; st.meta = meta;
+    st.pid = pid; st.meta = meta; prefs.lastBook = pid; savePrefs();
     const list = await st.store.listChapters(pid);
     st.chapters = new Map(list.map(c => [c.id, c]));
     $('#library').classList.add('hidden'); $('#studio').classList.remove('hidden');
@@ -551,6 +552,7 @@
       if (c && c.title !== title) renderChapters();
       if (r.conflict) toast('Dieses Kapitel wurde gleichzeitig in einem anderen Fenster geändert. Der andere Stand liegt in den Versionen.', 'Ansehen', () => openAside('versionen'), 12000);
       setStatus('', 'Gesichert');
+      macBackup(false);
       if (st.changedSinceAuto && Date.now() - st.lastAuto > 10 * 60000) {
         st.lastAuto = Date.now(); st.changedSinceAuto = false;
         st.store.snapshot(cid, 'auto', 'Automatische Version').catch(() => {});
@@ -1464,9 +1466,11 @@
         <div class="row"><button class="btn" id="xEpub">E-Book (EPUB)</button><button class="btn" id="xDocx">Word (DOCX)</button></div>
         <h4>Import</h4><p class="hint">Eine Projektdatei (.wortwerk.json oder ältere .wortwerk) wird als neues Buch angelegt, nichts wird überschrieben. Text- und Markdown-Dateien werden als neues Kapitel eingefügt.</p>
         <div class="row"><button class="btn" id="impHere">Datei importieren</button></div>
+        ${macBackupPanel()}
         <h4>Integrität</h4><div id="integ">${integ ? (integ.ok ? '<p class="check">Alle ' + integ.chapters + ' Kapitel geprüft: in Ordnung.</p>' : integ.problems.map(p => '<p class="check bad">' + esc((p.title ? '«' + p.title + '»: ' : '') + p.reason) + '</p>').join('')) : '<p class="hint">Noch nicht geprüft.</p>'}</div>
         <div class="row"><button class="btn" id="integRun">Jetzt prüfen</button>${integ && integ.problems.some(p => p.fix === 'order' || /Reihenfolge/.test(p.reason)) ? '<button class="btn" id="integFix">Reihenfolge reparieren</button>' : ''}</div>`;
       body.querySelectorAll('[data-x]').forEach(b => b.onclick = () => exportAs(b.dataset.x));
+      wireMacBackupPanel();
       $('#xEpub').onclick = () => exportBook('epub'); $('#xDocx').onclick = () => exportBook('docx');
       $('#impHere').onclick = () => pickFile('chapter');
       $('#integRun').onclick = async () => { await flush(); $('#integ').innerHTML = '<p class="hint">Wird geprüft …</p>'; st.integrity = await st.store.checkIntegrity(st.pid); renderAside(); };
@@ -2089,6 +2093,8 @@
     ['Buchangaben bearbeiten', '', () => editBookMeta(st.pid)],
     ['Kapitelleiste ein/aus', '⌘⇧L', toggleSide],
     ['Zwischentitel', '⌥⌘2', commands.h2], ['Unterer Zwischentitel', '⌥⌘3', commands.h3], ['Zitat', '', commands.quote], ['Szenentrenner', '⌘⇧Enter', commands.scene],
+    ['Tastenkürzel anzeigen', '⌘/', showShortcuts],
+    ['Jetzt auf dem Mac sichern', '', () => macBackup(true), !(st.mac && st.mac.d.fs)],
     ['Zur Bibliothek', '', showLibrary]
   ].concat(st.meta ? st.meta.order.map((id, i) => ['Kapitel ' + (i + 1) + ': ' + ((st.chapters.get(id) || {}).title || ''), '', () => openChapter(id)]) : []);
 
@@ -2103,7 +2109,7 @@
     let list = [], sel = 0;
     const draw = () => {
       const q = inp.value.toLowerCase().trim();
-      list = actions().filter(a => !q || q.split(/\s+/).every(w => a[0].toLowerCase().includes(w))).slice(0, 40);
+      list = actions().filter(a => !a[3]).filter(a => !q || q.split(/\s+/).every(w => a[0].toLowerCase().includes(w))).slice(0, 40);
       sel = Math.min(sel, Math.max(0, list.length - 1));
       ul.innerHTML = list.map((a, i) => `<li role="option" class="${i === sel ? 'sel' : ''}" data-i="${i}"><span>${esc(a[0])}</span><kbd>${esc(a[1] ? K(a[1]) : '')}</kbd></li>`).join('') || '<li>Nichts gefunden</li>';
       ul.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
@@ -2136,6 +2142,7 @@
     if (layer.querySelector('.veil')) return;
     if (!st.pid) { if (mod && k === 'n') { e.preventDefault(); $('#newBook').click(); } return; }
     if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); palette(); return; }
+    if (mod && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); showShortcuts(); return; }
     if (mod && e.shiftKey && k === 'g') { e.preventDefault(); quickThought(); return; }
     if (mod && e.shiftKey && k === 'f') { e.preventDefault(); setFocus(!st.focus); return; }
     if (mod && e.shiftKey && k === 'd') { e.preventDefault(); toggleDictation(); return; }
@@ -2159,6 +2166,176 @@
       if (st.asideTab) { closeAside(); return; }
     }
   });
+
+  /* ---------- Tastenkürzel-Übersicht ---------- */
+  function showShortcuts() {
+    const node = document.createElement('div');
+    const rows = actions().filter(a => a[1] && !a[3]);
+    rows.push(['Befehle suchen', '⌘K'], ['Tastenkürzel anzeigen', '⌘/'], ['Fett', '⌘B'], ['Kursiv', '⌘I'], ['Panel oder Modus schliessen', 'esc']);
+    node.innerHTML = '<table class="keys">' + rows.map(a => '<tr><td>' + esc(a[0]) + '</td><td><kbd>' + esc(K(a[1])) + '</kbd></td></tr>').join('') + '</table>' +
+      (st.mac && st.mac.shortcutOn ? '<p class="hint">Von überall auf dem Mac: <kbd>' + esc(K('⌃⌥⌘G')) + '</kbd> hält einen Gedanken fest.</p>' : '');
+    dialog({ title: 'Tastenkürzel', node, cancelText: null, okText: 'Schliessen' });
+  }
+
+  /* ---------- Mac-App (nur im installierten Wortwerk-Fenster) ---------- */
+  /* Keine Telemetrie: Wortwerk ruft hier nur Fenster-, Menü- und Dateifunktionen des eigenen Macs auf. */
+  const BACKUP_KEEP = 30; // Tagesdateien je Buch
+  const lastKey = { combo: '', ts: 0 };
+  document.addEventListener('keydown', e => { if (e.metaKey || e.ctrlKey) { lastKey.combo = (e.shiftKey ? 'S' : '') + (e.altKey ? 'A' : '') + e.key.toLowerCase(); lastKey.ts = Date.now(); } }, true);
+  function drawIcon(size) {
+    const s = size || 512, c = document.createElement('canvas'); c.width = c.height = s;
+    const g = c.getContext('2d'), k = s / 1024;
+    const r = (x, y, w, h, rad) => { g.beginPath(); g.moveTo(x + rad, y); g.arcTo(x + w, y, x + w, y + h, rad); g.arcTo(x + w, y + h, x, y + h, rad); g.arcTo(x, y + h, x, y, rad); g.arcTo(x, y, x + w, y, rad); g.closePath(); };
+    g.shadowColor = 'rgba(0,0,0,.28)'; g.shadowBlur = 24 * k; g.shadowOffsetY = 10 * k;
+    r(100 * k, 100 * k, 824 * k, 824 * k, 185 * k); g.fillStyle = '#2f4a3a'; g.fill();
+    g.shadowColor = 'transparent';
+    // Manuskriptblatt
+    g.save(); g.translate(512 * k, 520 * k); g.rotate(-0.06);
+    r(-230 * k, -300 * k, 460 * k, 600 * k, 18 * k); g.fillStyle = '#fbf8f1'; g.fill();
+    g.fillStyle = '#2f4a3a'; g.font = '600 ' + Math.round(300 * k) + 'px Literata, Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    g.fillText('W', 0, 40 * k);
+    g.fillStyle = '#8fa58c'; for (let i = 0; i < 4; i++) g.fillRect(-150 * k, (110 + i * 42) * k, (i === 3 ? 180 : 300) * k, 12 * k);
+    g.fillStyle = '#b5603f'; g.fillRect(-150 * k, -220 * k, 70 * k, 12 * k);
+    g.restore();
+    return c.toDataURL('image/png');
+  }
+  async function setupMacApp(d) {
+    st.mac = { d, shortcutOn: false };
+    document.documentElement.classList.add('macapp');
+    try { await document.fonts.load('600 100px Literata'); } catch (e) { }
+    d.app.dock.setIcon(drawIcon(512)).catch(() => {});
+    // Immer dieselben Optionen: andere Werte würden das Fenster neu aufbauen.
+    d.window.setOptions({ titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 }, minWidth: 760, minHeight: 520, backgroundColor: '#efe9dc' }).catch(() => {});
+    const go = (combo, fn) => () => { if (combo && lastKey.combo === combo && Date.now() - lastKey.ts < 500) return; fn(); }; // Kürzel nicht doppelt ausführen
+    const inBook = fn => () => { if (st.pid) fn(); else toast('Öffne zuerst ein Buch.'); };
+    const mode = m => () => { prefs.mode = m; savePrefs(); applyView(); if (st.asideTab === 'ansicht') renderAside(); };
+    const item = (label, accel, fn, combo) => ({ label, accelerator: accel || undefined, click: go(combo, fn) });
+    d.Menu.setApplicationMenu([
+      { label: 'Ablage', submenu: [
+        item('Neues Buch …', '', () => { if (st.pid) showLibrary().then(() => $('#newBook').click()); else $('#newBook').click(); }),
+        item('Neues Kapitel', 'CmdOrCtrl+Shift+N', inBook(() => addChapter()), 'Sn'),
+        { type: 'separator' },
+        item('Version sichern', 'CmdOrCtrl+S', inBook(async () => { await flush(); await st.store.snapshot(st.cid, 'manuell', 'Von Hand gesichert'); toast('Version gesichert.'); }), 's'),
+        item('Jetzt auf dem Mac sichern', '', inBook(() => macBackup(true))),
+        { type: 'separator' },
+        item('Projektdatei exportieren (.wortwerk.json)', '', inBook(() => exportAs('wortwerk'))),
+        item('Als E-Book exportieren (EPUB)', '', inBook(() => exportBook('epub'))),
+        item('Als Word-Datei exportieren (DOCX)', '', inBook(() => exportBook('docx'))),
+        item('Importieren …', '', () => pickFile(st.pid ? 'chapter' : 'project')),
+        { type: 'separator' },
+        item('Zur Bibliothek', '', () => st.pid && showLibrary())
+      ] },
+      { role: 'editMenu' },
+      { label: 'Darstellung', submenu: [
+        item('Fokusmodus', 'CmdOrCtrl+Shift+F', inBook(() => setFocus(!st.focus)), 'Sf'),
+        item('Kapitelleiste ein/aus', 'CmdOrCtrl+Shift+L', inBook(toggleSide), 'Sl'),
+        item('Werkzeuge ein/aus', 'CmdOrCtrl+Shift+E', inBook(() => st.asideTab ? closeAside() : openAside('gedanken')), 'Se'),
+        item('Befehle …', 'CmdOrCtrl+K', inBook(palette), 'k'),
+        { type: 'separator' },
+        item('Hell', '', mode('hell')), item('Dunkel', '', mode('dunkel')), item('Sepia', '', mode('sepia')), item('Papier', '', mode('papier')), item('Wie das System', '', mode('auto')),
+        { type: 'separator' }, { role: 'togglefullscreen' }
+      ] },
+      { label: 'Buch', submenu: [
+        item('Suchen und Ersetzen', 'CmdOrCtrl+F', inBook(openFind), 'f'),
+        item('Gedanke festhalten', 'CmdOrCtrl+Shift+G', inBook(quickThought), 'Sg'),
+        item('Diktieren', 'CmdOrCtrl+Shift+D', inBook(toggleDictation), 'Sd'),
+        item('Vorlesen', 'CmdOrCtrl+Shift+R', inBook(() => st.reading ? stopReading() : startReading(true)), 'Sr'),
+        { type: 'separator' },
+        item('Absatz prüfen (KI)', 'CmdOrCtrl+Shift+P', inBook(() => runCheck('auswahl')), 'Sp'),
+        item('Lektorat', 'CmdOrCtrl+Shift+K', inBook(() => openAside('lektorat')), 'Sk'),
+        item('Buchgedächtnis', 'CmdOrCtrl+Shift+M', inBook(() => openAside('gedaechtnis')), 'Sm'),
+        item('Buchprüfung', '', inBook(() => openAside('buchpruefung'))),
+        { type: 'separator' },
+        item('Buchsatz und PDF', 'CmdOrCtrl+Shift+B', inBook(openSatz), 'Sb'),
+        item('Umschlag gestalten', 'CmdOrCtrl+Shift+U', inBook(openCover), 'Su'),
+        item('Buchangaben …', '', inBook(() => editBookMeta(st.pid)))
+      ] },
+      { role: 'windowMenu' },
+      { label: 'Hilfe', submenu: [item('Tastenkürzel', 'CmdOrCtrl+/', showShortcuts, '/')] }
+    ]).catch(() => {});
+    // Globales Kürzel nur, wenn es früher eingeschaltet und erlaubt wurde (keine Rückfrage beim Start)
+    if (prefs.globalThought && d.permissions && await d.permissions.state('shortcuts').catch(() => '') === 'granted') registerThought().catch(() => {});
+  }
+  const THOUGHT_KEY = 'Control+Alt+CmdOrCtrl+G';
+  async function registerThought() {
+    const d = st.mac.d;
+    const ok = await d.globalShortcut.register(THOUGHT_KEY, async () => {
+      await d.window.show().catch(() => {});
+      if (!st.pid) { const id = prefs.lastBook; if (id) await openProject(id).catch(() => {}); }
+      if (st.pid) quickThought(); else toast('Öffne zuerst ein Buch, dann kannst du Gedanken festhalten.');
+    });
+    st.mac.shortcutOn = !!ok;
+    return ok;
+  }
+
+  /* Automatische Sicherung als Datei auf dem Mac: nur auf Wunsch, nur in den gewählten Ordner. */
+  async function backupDir() {
+    const fs = st.mac.d.fs;
+    const icloud = '~/Library/Mobile Documents/com~apple~CloudDocs';
+    return (await fs.exists(icloud).catch(() => false)) ? icloud + '/Wortwerk-Sicherungen' : '~/Documents/Wortwerk-Sicherungen';
+  }
+  async function macBackup(now) {
+    if (!st.mac || !st.mac.d.fs || !st.pid) return;
+    if (!now && !(prefs.backup && prefs.backup.on)) return;
+    const last = (prefs.backup && prefs.backup.last && prefs.backup.last[st.pid]) || 0;
+    if (!now && Date.now() - last < 30 * 60000) return;
+    const d = st.mac.d;
+    try {
+      await flush();
+      const file = await st.store.exportProject(st.pid);
+      const dir = (prefs.backup && prefs.backup.dir) || await backupDir();
+      const base = fileBase();
+      await d.fs.mkdir(dir, { recursive: true });
+      const name = dir + '/' + base + ' ' + C.dayKey(Date.now()) + '.wortwerk.json';
+      const data = JSON.stringify(file, null, 1);
+      await d.fs.writeFile(name + '.tmp', data, 'utf8');
+      await d.fs.rename(name + '.tmp', name); // erst vollständig schreiben, dann ersetzen
+      prefs.backup = Object.assign({ on: false, last: {} }, prefs.backup, { dir });
+      prefs.backup.last = Object.assign({}, prefs.backup.last, { [st.pid]: Date.now() }); savePrefs();
+      // Ältere Tagesdateien dieses Buches in den Papierkorb (wiederherstellbar), die neusten 30 bleiben
+      const mine = (await d.fs.readdir(dir)).filter(e => e.isFile && e.name.startsWith(base + ' ') && /^\d{4}-\d{2}-\d{2}\.wortwerk\.json$/.test(e.name.slice(base.length + 1))).map(e => e.name).sort();
+      for (const old of mine.slice(0, Math.max(0, mine.length - BACKUP_KEEP))) await d.shell.trashItem(dir + '/' + old).catch(() => {});
+      if (now) toast('Auf dem Mac gesichert: ' + name.replace(/^~\/Library\/Mobile Documents\/com~apple~CloudDocs/, 'iCloud Drive').replace(/^~\//, ''));
+      if (st.asideTab === 'sicherheit') renderAside();
+    } catch (e) {
+      const code = String(e && e.message || '').split(':')[0];
+      if (now || code !== 'EPERM') toast(code === 'EPERM' ? 'Wortwerk darf nicht auf deine Dateien zugreifen. Erlaube es unter «Sicherung und Export».' : 'Sicherung auf dem Mac nicht möglich (' + code + '). Dein Text ist im Konto gesichert.');
+    }
+  }
+  function macBackupPanel() {
+    if (!st.mac || !st.mac.d.fs) return '';
+    const b = prefs.backup || {}, last = b.last && b.last[st.pid];
+    const where = b.dir ? b.dir.replace(/^~\/Library\/Mobile Documents\/com~apple~CloudDocs/, 'iCloud Drive').replace(/^~\//, '') : 'iCloud Drive (falls eingerichtet), sonst Dokumente, Ordner «Wortwerk-Sicherungen»';
+    return `<h4>Automatisch auf dem Mac sichern</h4><p class="hint">Zusätzlich zum Konto legt Wortwerk alle 30 Minuten während der Arbeit und beim Schliessen eines Buches eine vollständige Projektdatei ab: eine Datei pro Tag, die neusten ${BACKUP_KEEP} bleiben, ältere kommen in den Papierkorb. Ort: ${esc(where)}.</p>
+      <label class="opt"><input type="checkbox" id="mbOn" ${b.on ? 'checked' : ''}><span>Automatische Sicherung einschalten</span></label>
+      <p class="hint">Dafür fragt der Mac einmal, ob Wortwerk auf deine Dateien zugreifen darf. Wortwerk schreibt nur in diesen Ordner.${last ? ' Letzte Sicherung: ' + esc(relTime(last)) + '.' : ''}</p>
+      <div class="row"><button class="btn" id="mbNow">Jetzt sichern</button>${b.dir ? '<button class="btn" id="mbShow">Im Finder zeigen</button>' : ''}</div>
+      <h4>Gedanken von überall</h4><label class="opt"><input type="checkbox" id="gtOn" ${prefs.globalThought ? 'checked' : ''}><span>Mit ${esc(K('⌃⌥⌘G'))} einen Gedanken festhalten, auch wenn Wortwerk im Hintergrund ist</span></label>`;
+  }
+  function wireMacBackupPanel() {
+    if (!$('#mbOn')) return;
+    const d = st.mac.d;
+    $('#mbOn').onchange = async e => {
+      if (e.target.checked) {
+        const p = await d.permissions.request(['full-access']).catch(() => ({}));
+        if (p['full-access'] !== 'granted') { e.target.checked = false; toast('Ohne Zugriff auf deine Dateien ist keine Sicherung auf dem Mac möglich.'); return; }
+        prefs.backup = Object.assign({ last: {} }, prefs.backup, { on: true }); savePrefs();
+        await macBackup(true);
+      } else { prefs.backup = Object.assign({}, prefs.backup, { on: false }); savePrefs(); renderAside(); }
+    };
+    $('#mbNow').onclick = async () => {
+      if (await d.permissions.state('full-access').catch(() => '') !== 'granted') { const p = await d.permissions.request(['full-access']).catch(() => ({})); if (p['full-access'] !== 'granted') { toast('Ohne Zugriff auf deine Dateien ist keine Sicherung auf dem Mac möglich.'); return; } }
+      macBackup(true);
+    };
+    const sh = $('#mbShow'); if (sh) sh.onclick = () => d.shell.openPath(prefs.backup.dir).catch(() => toast('Ordner konnte nicht geöffnet werden.'));
+    $('#gtOn').onchange = async e => {
+      if (e.target.checked) {
+        const ok = await registerThought().catch(() => false);
+        if (!ok) { e.target.checked = false; toast('Das Kürzel ist nicht verfügbar oder wurde nicht erlaubt.'); return; }
+        prefs.globalThought = true; savePrefs(); toast('Eingeschaltet: ' + K('⌃⌥⌘G') + ' hält von überall einen Gedanken fest.');
+      } else { prefs.globalThought = false; savePrefs(); st.mac.shortcutOn = false; d.globalShortcut.unregister(THOUGHT_KEY).catch(() => {}); }
+    };
+  }
 
   /* ---------- Start ---------- */
   applyView();

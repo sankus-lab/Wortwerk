@@ -5,17 +5,25 @@
    TYPE    Literata für das Manuskript, Instrument Sans für die Bedienung
    LAYOUT  Kapitelleiste links (ausblendbar), Seite mittig, Werkzeugpanel rechts nur auf Abruf; Telefon: alles gestapelt */
 
+/* Schriften liegen bei Wortwerk selbst: keine Anfrage an fremde Server (kein Google Fonts). */
+@font-face { font-family: 'Literata'; src: url('../fonts/Literata-400-normal.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Literata'; src: url('../fonts/Literata-400-italic.ttf') format('truetype'); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: 'Literata'; src: url('../fonts/Literata-600-normal.ttf') format('truetype'); font-weight: 500 700; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Literata'; src: url('../fonts/Literata-600-italic.ttf') format('truetype'); font-weight: 500 700; font-style: italic; font-display: swap; }
+@font-face { font-family: 'Instrument Sans'; src: url('../fonts/InstrumentSans-400-normal.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Instrument Sans'; src: url('../fonts/InstrumentSans-600-normal.ttf') format('truetype'); font-weight: 500 700; font-style: normal; font-display: swap; }
+
 :root {
   color-scheme: light;
   --bg: #efe9dc; --paper: #fbf8f1; --ink: #23211c; --soft: #6c675c; --line: #ddd4c2;
-  --forest: #2f4a3a; --sage: #8fa58c; --sage-weak: #e3e8dc; --sand: #e6dcc6; --terra: #b5603f;
+  --forest: #2f4a3a; --sage: #8fa58c; --sage-weak: #e3e8dc; --sand: #e6dcc6; --terra: #9c4e2e;
   --panel: #f6f2e8; --hl: rgba(143,165,140,.28); --find: rgba(181,96,63,.28); --find-cur: rgba(181,96,63,.6);
   --serif: 'Literata', 'Iowan Old Style', Georgia, serif; --sans: 'Instrument Sans', -apple-system, 'Helvetica Neue', sans-serif;
   --fs: 19px; --measure: 38em; --lh: 1.7;
 }
 :root[data-mode=dunkel] { color-scheme: dark; --bg: #121613; --paper: #181d19; --ink: #e7e1d3; --soft: #9c9a8e; --line: #2c342d;
   --forest: #a9c3a5; --sage: #6f8a6c; --sage-weak: #223026; --sand: #2a2a22; --terra: #d98a68; --panel: #161b17; --hl: rgba(143,165,140,.18); }
-:root[data-mode=sepia] { --bg: #e9dcc0; --paper: #f4e8cf; --ink: #3b2f22; --soft: #7b6a55; --line: #d8c6a2; --panel: #efe2c6; --sage-weak: #e4dcc0; }
+:root[data-mode=sepia] { --bg: #e9dcc0; --paper: #f4e8cf; --ink: #3b2f22; --soft: #6b5a45; --terra: #97492b; --line: #d8c6a2; --panel: #efe2c6; --sage-weak: #e4dcc0; }
 :root[data-mode=papier] { --bg: #e8e8e4; --paper: #ffffff; --ink: #111; --soft: #666; --line: #dcdcd6; --panel: #f7f7f4; --sage-weak: #eef0ea; }
 
 * { box-sizing: border-box; min-width: 0; }
@@ -347,3 +355,18 @@ input[type=range] { accent-color: var(--forest); width: 100%; }
 .bsum button { border: 1px solid var(--line); background: var(--paper); border-radius: 99px; padding: 4px 10px; font-size: 13px; cursor: pointer; }
 .bsum button[aria-pressed=true] { background: var(--forest); color: var(--paper); border-color: var(--forest); }
 @media (max-width: 760px) { .coverstage { padding: 14px 8px; } #cover .top .opt { display: none; } }
+
+/* ---------- Phase 6: Mac-App ---------- */
+.keys { width: 100%; border-collapse: collapse; font-size: 14px; }
+.keys td { padding: 5px 0; border-bottom: 1px solid var(--line); }
+.keys td:last-child { text-align: right; white-space: nowrap; padding-left: 16px; }
+kbd { font: 12.5px var(--sans); background: var(--paper); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--ink); }
+.dlg .keys + .hint { margin-top: 12px; }
+/* Fenster ohne Titelleiste: Leisten ziehen das Fenster, Bedienelemente bleiben klickbar, Platz für die Ampel-Knöpfe */
+html.macapp .top { -webkit-app-region: drag; app-region: drag; padding-left: 84px; }
+html.macapp .top button, html.macapp .top input, html.macapp .top select, html.macapp .top label, html.macapp .top a, html.macapp .top .seg { -webkit-app-region: no-drag; app-region: no-drag; }
+html.macapp .lib { padding-top: max(44px, clamp(28px, 6vh, 72px)); }
+html.macapp .brand { -webkit-app-region: drag; app-region: drag; }
+html.macapp .brand button { -webkit-app-region: no-drag; app-region: no-drag; }
+html.macapp #studio.focus .top { padding-left: 84px; }
+::selection { background: color-mix(in srgb, var(--sage) 45%, transparent); }

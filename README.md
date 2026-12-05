@@ -22,5 +22,7 @@ Ein ruhiges Autorenstudio für autobiografische Bücher.
     node tests/lektorat.e2e.js      # Lektorat und Buchgedächtnis
     node tests/satz.e2e.js          # Buchsatz und PDF
     node tests/phase5.e2e.js        # Buchprüfung, EPUB/Word, Umschlag
+    node tests/mac.e2e.js           # Mac-App: Menü, Symbol, Sicherung auf dem Mac
+    node tests/qa.e2e.js            # Kontrast, Bedienbarkeit, Fenstergrössen, Tempo
 
 Ergebnisse und bewusst nicht Getestetes: `TESTBERICHT.md`.

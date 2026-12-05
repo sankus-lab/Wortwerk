@@ -155,3 +155,38 @@ Browser (`node tests/phase5.e2e.js`): 41 von 41
 - Scannen des gedruckten Strichcodes mit einem echten Scanner.
 - E-Book auf echten Lesegeräten (Apple Books, Tolino, Kindle-Umwandlung).
 - Öffnen der Word-Datei in Microsoft Word auf dem Mac (geprüft nur mit LibreOffice und python-docx).
+
+# Phase 6: Mac-App und Gesamtprüfung (2026-12-05)
+
+## Neu
+- Mac-App (wenn Wortwerk über die Claude-App als App installiert ist): eigenes Symbol, Fenster ohne Titelleiste mit Platz für die
+  Fensterknöpfe, Mac-Menüleiste (Ablage, Bearbeiten, Darstellung, Buch, Fenster, Hilfe) mit allen Kürzeln.
+- Automatische Sicherung auf dem Mac (nur nach Einschalten): vollständige Projektdatei alle 30 Minuten und beim Schliessen eines Buches,
+  in iCloud Drive oder Dokumente, Ordner «Wortwerk-Sicherungen»; eine Datei pro Tag, die neusten 30 bleiben, ältere in den Papierkorb.
+- Gedanken von überall festhalten (⌃⌥⌘G), nur nach Einschalten.
+- Tastenkürzel-Übersicht (⌘/, Menü Hilfe, Befehlspalette).
+- Schriften liegen bei Wortwerk selbst: keine Anfrage mehr an Google Fonts (Datenschutz, funktioniert offline).
+
+## Durchgeführt und bestanden
+Automatisiert: 57 von 57 Unit-Tests.
+Browser: 155 von 155 (ui 19, ki 18, lektorat 24, satz 16, phase5 41, mac 23, qa 14).
+- `tests/mac.e2e.js` (Desktop-Schnittstelle nachgebildet): Fensteroptionen, Symbol unter 256 KB, Menüaufbau und Menübefehle,
+  Kürzel und Menü lösen nicht doppelt aus, Rückfrage für Dateizugriff erst beim Einschalten, Sicherung atomar (erst .tmp, dann
+  umbenennen), Inhalt vollständig, Aufräumen nur der eigenen Tagesdateien, fremde Dateien unberührt, Sicherung beim Schliessen,
+  globales Kürzel öffnet das letzte Buch, nach Neustart ohne neue Rückfrage aktiv, keine Anfrage an fremde Server.
+- `tests/qa.e2e.js`: Kontrast nach WCAG AA für jeden sichtbaren Text in Bibliothek, Schreibraum, Sicherung, Buchsatz und Umschlag,
+  in allen vier Farbmodi; alle Bedienelemente mit Namen für VoiceOver; kein Überlauf bei 1280 × 800, 1024 × 700 und 800 × 600;
+  sichtbarer Tastaturfokus; Befehlspalette; Tippen in einem Kapitel mit 70 000 Wörtern unter 16 ms je Taste; Neuladen und Öffnen
+  unter 3 Sekunden, getippter Text danach vorhanden.
+- In der echten Claude-Ansicht geprüft: Start ohne Fehler, Schriften lokal geladen, Bibliothek und Umschlag gezeichnet.
+
+## Gefunden und behoben
+- Kontrast zu schwach (gefunden von `qa.e2e.js`): Terrakotta-Warnungen (3,7:1) und grauer Text im Sepia-Modus (3,8:1).
+  Farben abgedunkelt, jetzt überall mindestens 4,5:1.
+
+## Nicht getestet, ehrlich festgehalten
+- Die Mac-App selbst (Menüleiste, Fenster, Symbol, Dateizugriff) konnte nur mit einer Nachbildung der Desktop-Schnittstelle geprüft
+  werden, nicht auf einem echten Mac. Erster Praxistest bitte auf deinem MacBook Air.
+- macOS kann beim ersten Schreiben in «Dokumente» oder iCloud Drive selbst nachfragen; das ist ein Schutz von macOS und wird nicht umgangen.
+- VoiceOver wurde nicht mit echter Sprachausgabe durchgespielt, nur die Namen der Bedienelemente geprüft.
+- epubcheck weiterhin nicht ausgeführt (siehe Phase 5).
