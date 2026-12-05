@@ -190,3 +190,56 @@ Browser: 155 von 155 (ui 19, ki 18, lektorat 24, satz 16, phase5 41, mac 23, qa 
 - macOS kann beim ersten Schreiben in «Dokumente» oder iCloud Drive selbst nachfragen; das ist ein Schutz von macOS und wird nicht umgangen.
 - VoiceOver wurde nicht mit echter Sprachausgabe durchgespielt, nur die Namen der Bedienelemente geprüft.
 - epubcheck weiterhin nicht ausgeführt (siehe Phase 5).
+
+# Phase 7: Schreiben wie im Buch (2026-12-05)
+
+## Neu
+- **Seitenansicht** (Standard, umschaltbar): Beim Schreiben sind die Seiten des Buches sichtbar, mit Seitenrand, Seitenwechsel und
+  Seitenzahl. Format, Ränder, Zeilenabstand und Blocksatz kommen aus den Buchsatz-Einstellungen (z. B. 12,5 × 20,5 cm).
+  Zwischentitel bleiben bei ihrem Text. Blättern mit ‹ ›, ⌥⌘↑/↓ oder über die Seitenübersicht (Klick auf «Seite n von N», ⌥⌘J).
+  Am Kapitelende geht es ins nächste Kapitel weiter, auf Seite 1 zurück ins vorherige.
+- **Live-Prüfung** (ohne KI, nur auf dem Gerät): rote Wellenlinie für sichere Fehler (Leerzeichen vor Satzzeichen, fehlendes
+  Leerzeichen danach, kleiner Satzanfang, doppeltes Wort, fehlender Schlusspunkt), blaue für Hinweise (Komma vor «dass», «weil»,
+  «wenn», «ob», «sondern» …, gerade Anführungszeichen, «...», doppelte Leerzeichen). Klick auf die Linie: Erklärung, Korrektur mit
+  einem Klick (mit ⌘Z rückgängig), «Ignorieren». Die Rechtschreibprüfung des Systems läuft wie bisher daneben.
+- **Änderungen im Text**: Offene Vorschläge aus Prüfung und Lektorat sind direkt im Text rot markiert; ein Klick zeigt alt → neu
+  mit Annehmen, Ablehnen oder «Als Kommentar». Übernommene Änderungen bleiben rot unterstrichen, mit Rückgängig an der Stelle.
+- **Kommentare**: Text markieren, ⌥⌘A oder Sprechblase. Der Kommentar steht am Rand auf Höhe der Stelle (bei wenig Platz als
+  nummerierte Marke), bleibt verankert, wenn davor weitergeschrieben wird, und verändert den Text nie. Lektoratsbefunde lassen sich
+  als Kommentar übernehmen. Kommentare sind in der Projektdatei und in der Mac-Sicherung enthalten; im Word-Export nur nach
+  Rückfrage, dann als echte Word-Kommentare.
+
+## Wie die Seiten entstehen
+Der Text wird nicht zerteilt. Am Seitenende bekommt der Absatz ein unsichtbares Band (CSS `float` mit `shape-outside`), über das die
+nächste Zeile auf die neue Seite springt. Es ändern sich nur Attribute, nie Text; Cursor, Auswahl und ⌘Z bleiben intakt, und beim
+Sichern werden die Bänder entfernt. Der Umbruch ist eine Annäherung an das Buch: Den genauen Umbruch mit Silbentrennung und
+Knuth-Plass macht der Buchsatz (⌘⇧B). Seitenzahlen zählen je Kapitel ab 1.
+
+## Durchgeführt und bestanden
+Automatisiert: 68 von 68 Unit-Tests (neu: 9 Live-Prüfung, 1 Kommentare im Speicher, 1 Word-Kommentare).
+Browser: 206 von 206 (ui 18, ki 18, lektorat 24, satz 16, phase5 41, mac 23, qa 14, seiten 51).
+- `tests/seiten.e2e.js` (51 Prüfungen): keine Zeile im Seitenrand oder zwischen den Seiten (über 100 Zeilen gemessen), Zwischentitel
+  nie allein am Seitenende, gesicherter Text ohne Seitenbänder, Tippen im umbrochenen Absatz und ⌘Z, Blättern mit Cursor auf der
+  neuen Seite, Seitenübersicht, Kapitelwechsel an beiden Enden, Umschalten auf Endlosansicht und zurück, Seitenverhältnis wie Buchformat;
+  Live-Prüfung: rote und blaue Markierungen, Korrektur und Rückgängig, Ignorieren (ohne Manuskripttext in den Einstellungen), kein
+  Fehler im Absatz, in dem gerade geschrieben wird; Kommentare: Rand, Markierung, Höhe, Verankerung nach Textänderung, Neuladen,
+  Projektdatei, Word-Export mit Rückfrage, Erledigen und Rückgängig; KI-Vorschlag im Text: markiert, annehmen, als Änderung markiert,
+  rückgängig, als Kommentar; Kapitel mit 70 000 Wörtern (über 100 Seiten).
+- Word-Datei mit Kommentaren: gültiges XML (xmllint), python-docx liest Autor und Text, LibreOffice übernimmt alle Kommentare.
+- Live-Prüfung über 70 000 Wörter in unter einer Sekunde; geprüft wird nur, was sich geändert hat.
+
+## Gefunden und behoben
+- Klick auf eine Stelle, die sowohl einen KI-Vorschlag als auch einen Live-Hinweis hat («sehr sehr müde»): Zuerst kam der Hinweis.
+  Jetzt hat der KI-Vorschlag Vorrang.
+- Kommentarkarten wurden bei knapper Fensterbreite rechts abgeschnitten; jetzt erscheinen dann nummerierte Marken.
+- Tempo: In einem Durchlauf direkt nach allen anderen Testreihen lag Tippen im 70 000-Wörter-Kapitel einmal bei 17,8 ms je Taste
+  (Grenze 16 ms); allein ausgeführt zweimal darunter. Gemessen im Browser: Ein Tastendruck samt Neuberechnung dauert 1,4 ms
+  (ohne Seitenansicht 1,2 ms). Der Umbruch selbst läuft erst nach einer kurzen Schreibpause (über 100 Seiten in rund 0,1 s).
+
+## Nicht getestet, ehrlich festgehalten
+- Die Kommaregeln sind Faustregeln ohne Grammatikanalyse. Sie markieren nur als blauen Hinweis und ändern nie selbst etwas.
+  Relativsätze («der Mann der kam») und Infinitivgruppen erkennt die Live-Prüfung nicht; dafür bleibt der Korrektor im Lektorat.
+- In der Test-Umgebung (Chromium) nimmt ⌘Z getippten Text Zeichen für Zeichen zurück; das war vor dieser Phase genau gleich.
+  Wie Safari/WebKit auf dem Mac gruppiert, wurde nicht geprüft.
+- Die Seitenansicht wurde in Chromium gemessen, nicht in Safari auf dem Mac. `shape-outside` wird von Safari unterstützt;
+  der erste Praxistest auf dem MacBook Air steht aus.

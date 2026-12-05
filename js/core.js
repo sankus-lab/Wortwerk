@@ -169,11 +169,19 @@
     return p;
   }
 
+  /* Kommentare: am Text verankert über Zitat und Umfeld, nie im Manuskript-HTML selbst. */
+  function cleanComments(list) {
+    return (Array.isArray(list) ? list : []).filter(k => k && typeof k.quote === 'string' && k.quote && typeof k.text === 'string').slice(0, 2000).map(k => ({
+      id: String(k.id || uid('k')).slice(0, 40), quote: k.quote.slice(0, 2000), before: String(k.before || '').slice(-60), after: String(k.after || '').slice(0, 60),
+      text: k.text.slice(0, 5000), ts: +k.ts || 0, quelle: k.quelle === 'lektorat' ? 'lektorat' : 'autor', rolle: k.rolle ? String(k.rolle).slice(0, 40) : undefined
+    }));
+  }
+
   function buildProjectFile(meta, chapters, notes, memory, assets) {
     const body = {
       format: FILE_FORMAT, schema: SCHEMA, exported: new Date().toISOString(),
       meta: { title: meta.title, subtitle: meta.subtitle || '', author: meta.author || '', goal: meta.goal || 0, created: meta.created || null, stil: meta.stil || null, satz: meta.satz || null, geburtsjahr: meta.geburtsjahr || null, cover: meta.cover || null },
-      chapters: chapters.map(c => ({ id: c.id, title: c.title, status: c.status || 'entwurf', html: c.html || '', notes: c.notes || '' })),
+      chapters: chapters.map(c => Object.assign({ id: c.id, title: c.title, status: c.status || 'entwurf', html: c.html || '', notes: c.notes || '' }, c.kommentare && c.kommentare.length ? { kommentare: cleanComments(c.kommentare) } : {})),
       notes: (notes || []).map(n => ({ id: n.id, text: n.text, ts: n.ts, done: !!n.done })),
       memory: (memory || []).map(e => { const c = Object.assign({}, e); delete c.type; delete c.k; delete c.pid; return c; }),
       assets: assets || []
@@ -213,6 +221,7 @@
   }
 
   const api = {
+    cleanComments,
     SCHEMA, FILE_FORMAT, INLINE_LIMIT, CHUNK, uid, hash, escapeHtml, htmlToText, textToHtml, htmlToMarkdown,
     countWords, swissTypography, findMatches, expandReplacement, splitChunks, migrateProjectFile,
     buildProjectFile, parseProjectFile, selectVersionsToPrune, dayKey

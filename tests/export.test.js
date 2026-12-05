@@ -85,3 +85,46 @@ print(json.dumps([[p.style.name, p.text, [bool(r.italic) for r in p.runs], [bool
     assert.ok(txt.includes('Im Sommer 1998 zog ich nach Zürich.') && txt.includes('«Du schaffst das»'));
   }
 });
+
+test('DOCX mit Word-Kommentaren: verankert, Autor, verlorene Stellen, gültiges XML', t => {
+  const b = JSON.parse(JSON.stringify(book));
+  b.kommentare = true;
+  b.chapters[0].kommentare = [
+    { id: 'a', quote: 'nach Zürich', before: 'zog ich ', after: '. «Du', text: 'Jahr prüfen.\nMit Marco.', ts: Date.UTC(2026, 11, 1), quelle: 'autor' },
+    { id: 'b', quote: 'nicht', before: 'Ich wusste es ', after: ' & schwieg', text: 'Kursiv lassen?', ts: 1, quelle: 'lektorat' },
+    { id: 'c', quote: 'gibt es nicht mehr', before: '', after: '', text: 'Alte Stelle', ts: 1, quelle: 'autor' }
+  ];
+  const bytes = E.buildDocx(b, fflate, new Date(Date.UTC(2026, 11, 5)));
+  const files = fflate.unzipSync(bytes);
+  const doc = Buffer.from(files['word/document.xml']).toString(), com = Buffer.from(files['word/comments.xml']).toString();
+  assert.match(doc, /<w:commentRangeStart w:id="1"\/><w:r><w:t xml:space="preserve">nach Zürich<\/w:t><\/w:r><w:commentRangeEnd w:id="1"\/>/);
+  assert.match(doc, /<w:commentRangeStart w:id="2"\/><w:r><w:rPr><w:i\/><\/w:rPr><w:t xml:space="preserve">nicht<\/w:t><\/w:r><w:commentRangeEnd w:id="2"\/>/);
+  assert.match(com, /w:author="Andrea Muster"/);
+  assert.match(com, /w:author="Lektorat \(KI-Vorschlag\)"/);
+  assert.match(com, /Stelle nicht mehr gefunden: «gibt es nicht mehr»/);
+  assert.match(Buffer.from(files['[Content_Types].xml']).toString(), /comments\+xml/);
+  assert.match(Buffer.from(files['word/_rels/document.xml.rels']).toString(), /Target="comments.xml"/);
+  // ohne Zustimmung keine Kommentare
+  const plain = fflate.unzipSync(E.buildDocx(Object.assign({}, b, { kommentare: false }), fflate));
+  assert.ok(!plain['word/comments.xml'] && !Buffer.from(plain['word/document.xml']).toString().includes('commentRange'));
+  const file = path.join(tmp, 'kommentare.docx'); fs.writeFileSync(file, bytes);
+  if (has('xmllint')) {
+    const dir = path.join(tmp, 'kdocx');
+    for (const f of Object.keys(files)) { const p = path.join(dir, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, files[f]); }
+    execFileSync('xmllint', ['--noout', ...Object.keys(files).map(f => path.join(dir, f))]);
+  }
+  let py;
+  try { py = execFileSync('python3', ['-c', 'import docx,sys,json; d=docx.Document(sys.argv[1]); print(json.dumps([[c.author, c.text] for c in d.comments], ensure_ascii=False))', file]).toString(); }
+  catch (e) { if (/No module named|has no attribute/.test(String(e.stderr))) { t.skip('python-docx ohne Kommentar-Unterstützung'); return; } throw e; }
+  const cs = JSON.parse(py);
+  assert.equal(cs.length, 3);
+  assert.deepEqual(cs.find(c => c[1].startsWith('Jahr')), ['Andrea Muster', 'Jahr prüfen.\nMit Marco.']);
+  if (has('soffice')) {
+    const out = path.join(tmp, 'klo');
+    execFileSync('soffice', ['--headless', '-env:UserInstallation=file://' + path.join(tmp, 'lo-profil2'), '--convert-to', 'odt', '--outdir', out, file], { stdio: 'ignore', timeout: 120000 });
+    const odt = fflate.unzipSync(new Uint8Array(fs.readFileSync(path.join(out, 'kommentare.odt'))));
+    const content = Buffer.from(odt['content.xml']).toString();
+    assert.equal((content.match(/<office:annotation[ >]/g) || []).length, 3, 'LibreOffice liest drei Kommentare');
+    assert.ok(content.includes('Jahr prüfen.'));
+  }
+});

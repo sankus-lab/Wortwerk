@@ -370,3 +370,62 @@ html.macapp .brand { -webkit-app-region: drag; app-region: drag; }
 html.macapp .brand button { -webkit-app-region: no-drag; app-region: no-drag; }
 html.macapp #studio.focus .top { padding-left: 84px; }
 ::selection { background: color-mix(in srgb, var(--sage) 45%, transparent); }
+
+/* Seitenansicht: Seiten wie im Buch, Umbruch über unsichtbare Bänder (float + shape-outside) */
+:root { --err: #c0392b; --tip: #2f6fb5; --kom: rgba(240,196,64,.42); --kom-on: rgba(240,170,30,.7); }
+:root[data-mode=dunkel] { --err: #ff7b6b; --tip: #79aef0; --kom: rgba(240,196,64,.25); --kom-on: rgba(240,170,30,.5); }
+.sheet { position: relative; }
+.pgs { position: absolute; left: 0; right: 0; top: 0; z-index: -1; pointer-events: none; }
+#studio.pages .sheet { isolation: isolate; width: var(--pw); max-width: none; background: transparent; box-shadow: none; padding: var(--ptop) var(--pside) 0; min-height: 0; margin: 22px auto 40vh; border-radius: 0; }
+#studio.pages .pg { position: absolute; left: 0; right: 0; background: var(--paper); box-shadow: 0 1px 0 var(--line), 0 14px 34px -24px rgba(40,35,20,.45); border-radius: 2px; }
+#studio.pages .pg .pn { position: absolute; left: 0; right: 0; bottom: calc(var(--pbot) * .38); text-align: center; font: 12px/1 var(--serif); color: var(--soft); font-variant-numeric: tabular-nums; }
+#studio.pages #editor { font-size: var(--pfs); line-height: var(--plh); min-height: 0; position: relative; }
+#studio.pages.pjust #editor p, #studio.pages.pjust #editor blockquote { text-align: justify; }
+#studio.pages .ch-title { font-size: calc(var(--pfs) * 1.7); }
+#studio.pages .ch-meta { margin-bottom: calc(var(--plh) * 1.5); }
+#studio.focus.pages .sheet { background: transparent; }
+#editor .pb::before { content: ''; float: left; width: 100%; height: var(--pbh); shape-outside: var(--pbs); pointer-events: none; }
+#editor hr.pbt { padding-top: var(--pbt); box-sizing: content-box; }
+.pagenav { position: sticky; bottom: 14px; z-index: 5; width: fit-content; margin: -30vh auto 0; display: flex; align-items: center; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 3px; box-shadow: 0 8px 24px -14px rgba(0,0,0,.35); }
+.pagenav .pgnum { border: 0; background: none; font: 13px/1 var(--sans); color: var(--ink); padding: 8px 10px; border-radius: 999px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.pagenav .pgnum:hover, .pagenav .ico:hover:not(:disabled) { background: var(--sage-weak); }
+.pagenav .ico:disabled { opacity: .35; }
+.pglist { list-style: none; margin: 10px 0; padding: 0; max-height: 48vh; overflow: auto; display: grid; gap: 4px; }
+.pglist button { display: flex; gap: 10px; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--paper); border-radius: 7px; padding: 7px 10px; color: var(--ink); cursor: pointer; }
+.pglist button b { min-width: 2em; color: var(--soft); font-variant-numeric: tabular-nums; }
+.pglist button span { font-family: var(--serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pglist button.on { border-color: var(--sage); background: var(--sage-weak); }
+.pgjump input { width: 5em; margin-left: 6px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); }
+
+/* Live-Prüfung und Markierungen im Text (Wellenlinien wie in Word) */
+::highlight(lf) { text-decoration: underline wavy var(--err); text-decoration-thickness: 1.5px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
+::highlight(lh) { text-decoration: underline wavy var(--tip); text-decoration-thickness: 1.3px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
+::highlight(kio) { background: rgba(192,57,43,.10); text-decoration: underline dotted var(--err); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+::highlight(kid) { color: var(--err); text-decoration: underline var(--err); text-underline-offset: 3px; }
+::highlight(kib) { background: rgba(47,111,181,.10); text-decoration: underline dotted var(--tip); text-underline-offset: 3px; }
+::highlight(kom) { background: var(--kom); }
+::highlight(komon) { background: var(--kom-on); }
+.inpop { position: fixed; z-index: 30; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: 0 14px 36px -16px rgba(0,0,0,.4); font: 14px/1.45 var(--sans); }
+.inpop p { margin: 6px 0 8px; }
+.inpop .pk { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--soft); }
+.inpop .pk.fehler { color: var(--err); } .inpop .pk.hinweis { color: var(--tip); }
+.inpop .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.inpop .rd { font-family: var(--serif); margin: 6px 0; }
+.inpop del { color: var(--err); } .inpop ins { color: var(--forest); text-decoration: underline; }
+.inpop .link { margin-top: 8px; }
+
+/* Kommentare am Rand */
+.komcol { position: absolute; top: 0; left: calc(100% + 18px); width: 220px; }
+.komcol .kom { position: absolute; left: 0; width: 100%; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid #e0b43a; border-radius: 6px; padding: 7px 9px; font: 12.5px/1.4 var(--sans); color: var(--ink); box-shadow: 0 6px 18px -14px rgba(0,0,0,.4); cursor: pointer; }
+.komcol .kom.lost { border-left-color: var(--soft); opacity: .85; }
+.komcol .pin { display: none; }
+.komcol .kmeta { color: var(--soft); font-size: 11px; }
+.komcol .kq { color: var(--soft); font-family: var(--serif); font-style: italic; margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.komcol .kact { display: flex; gap: 10px; margin-top: 4px; }
+.komcol.pins { left: auto; right: 6px; width: 24px; }
+.komcol.pins .kom { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: #e0b43a; box-shadow: none; }
+.komcol.pins .kbody { display: none; }
+.komcol.pins .pin { display: grid; place-items: center; width: 22px; height: 22px; font: 600 11px/1 var(--sans); color: #2b2205; }
+#komText { width: 100%; font: 15px/1.45 var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--ink); }
+.dlg textarea { width: 100%; font: 15px/1.45 var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--ink); }
+@media (max-width: 700px) { #studio.pages .sheet { margin-top: 8px; } }

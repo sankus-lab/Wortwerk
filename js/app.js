@@ -28,6 +28,7 @@
     root.style.setProperty('--lh', prefs.lh);
     root.style.setProperty('--measure', prefs.measure + 'em');
     $('#studio').classList.toggle('dim', !!prefs.dim && st.focus);
+    if (typeof schedulePaginate === 'function' && st.cid) schedulePaginate(60);
   }
   new MutationObserver(applyView).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyView);
@@ -409,7 +410,8 @@
 
   function serialize() {
     const clone = editor.cloneNode(true);
-    clone.querySelectorAll('.cur').forEach(n => { n.classList.remove('cur'); if (!n.className) n.removeAttribute('class'); });
+    clone.querySelectorAll('[style]').forEach(n => n.removeAttribute('style'));
+    clone.querySelectorAll('.cur,.pb,.pbt').forEach(n => { n.classList.remove('cur', 'pb', 'pbt'); if (!n.className) n.removeAttribute('class'); });
     return clone.innerHTML.replace(/<p><\/p>/g, '');
   }
 
@@ -436,6 +438,7 @@
     $('#desk').scrollTop = 0;
     // Caret an das Ende des Textes
     if (!st.focusTitle) placeCaretEnd();
+    afterOpen();
   }
 
   function placeCaretEnd() {
@@ -928,14 +931,14 @@
   function applyItem(it) {
     const blk = it.blk, hit = findInBlock(blk, it.alt, it.start);
     if (!hit) { it.status = 'veraltet'; return false; }
-    const before = blk.els.filter(e => e.isConnected).map(e => e.outerHTML);
+    const before = blk.els.filter(e => e.isConnected).map(cleanOuter);
     const r = textRange(hit.el, hit.i, hit.i + it.alt.length); if (!r) { it.status = 'veraltet'; return false; }
     r.deleteContents(); r.insertNode(document.createTextNode(it.neu));
     hit.el.normalize();
     const made = it.neu.includes('\n\n') ? splitParagraphs(hit.el) : [hit.el];
     if (made.length > 1) blk.els.splice(blk.els.indexOf(hit.el) + 1, 0, ...made.slice(1));
     it.status = 'übernommen';
-    it.undo = { before, after: blk.els.filter(e => e.isConnected).map(e => e.outerHTML) };
+    it.undo = { before, after: blk.els.filter(e => e.isConnected).map(cleanOuter) };
     return true;
   }
   function revertItem(it) {
@@ -947,7 +950,7 @@
       it.status = 'offen'; it.undo = null; it.auto = false; return true;
     }
     const live = blk.els.filter(e => e.isConnected);
-    if (!it.undo || live.map(e => e.outerHTML).join('') !== it.undo.after.join('')) return false;
+    if (!it.undo || live.map(cleanOuter).join('') !== it.undo.after.join('')) return false;
     const tmp = document.createElement('div'); tmp.innerHTML = it.undo.before.join('');
     const fresh = [...tmp.children];
     live[0].before(...fresh); live.forEach(e => e.remove());
@@ -1091,6 +1094,7 @@
       else if (a === 'undo') { if (!revertItem(it)) toast('Nicht mehr direkt möglich, weil du dort weitergeschrieben hast. Der Stand vor der Prüfung liegt in den Versionen.'); else markDirty(); renderAside(); }
       else if (it.status !== 'veraltet') showItem(it);
     });
+    markInline();
   }
 
   /* ---------- Gemeinsamer KI-Aufruf (Zeitlimit, unvollständige Antwort) ---------- */
@@ -1183,7 +1187,7 @@
         <div class="rd">${it.neu ? diffHtml(it) : '<q>' + esc(it.alt) + '</q>'}</div>
         <div class="rg">${esc(it.grund)}</div>
         <div class="rm"><span class="kl">${esc(SCHWERE[it.schwere])}${it.kategorie ? ' · ' + esc(it.kategorie) : ''}${it.klasse === 'inhalt' ? ' · Inhalt' : ''}</span>
-        ${it.status === 'offen' ? (it.neu ? '<button class="btn primary" data-a="ok">Annehmen</button><button class="btn" data-a="no">Ablehnen</button>' : '<button class="btn" data-a="show">Zur Stelle</button><button class="btn" data-a="erledigt">Erledigt</button>')
+        ${it.status === 'offen' ? (it.neu ? '<button class="btn primary" data-a="ok">Annehmen</button><button class="btn" data-a="no">Ablehnen</button>' : '<button class="btn" data-a="show">Zur Stelle</button><button class="btn" data-a="kom">Als Kommentar</button><button class="btn" data-a="erledigt">Erledigt</button>')
           : it.status === 'übernommen' ? '<button class="btn" data-a="undo">Rückgängig</button>' : it.status === 'erledigt' ? '<span class="kl">erledigt</span>' : '<span class="kl">Stelle verändert</span>'}</div></li>`;
     const t = lk.texte;
     body.innerHTML = `<p class="hint">Wähle eine Lektoratsrolle. Jede Rolle nennt konkrete Stellen. Nichts wird automatisch geändert. Mitgeschickt werden nur der gewählte Text, die dazu passenden Einträge aus dem Buchgedächtnis und Kurzfassungen der anderen Kapitel.</p>
@@ -1214,9 +1218,11 @@
       if (a === 'ok') { await ensureSnapshot(); if (!applyItem(it)) toast('Diese Stelle wurde inzwischen verändert; der Vorschlag passt nicht mehr.'); markDirty(); renderAside(); }
       else if (a === 'no') { lk.items = lk.items.filter(i => i !== it); renderAside(); }
       else if (a === 'erledigt') { it.status = 'erledigt'; renderAside(); }
+      else if (a === 'kom') commentFromItem(it);
       else if (a === 'undo') { if (!revertItem(it)) toast('Nicht mehr direkt möglich, weil du dort weitergeschrieben hast. Der Stand davor liegt in den Versionen.'); else markDirty(); renderAside(); }
       else if (it.status !== 'veraltet') showItem(it);
     });
+    markInline();
   }
 
   /* ---------- Buchgedächtnis ---------- */
@@ -1483,6 +1489,11 @@
         <label class="field"><span>Schriftgrösse: <b id="vFs">${prefs.fs}</b> px</span><input type="range" id="pFs" min="15" max="26" step="1" value="${prefs.fs}"></label>
         <label class="field"><span>Zeilenabstand: <b id="vLh">${prefs.lh}</b></span><input type="range" id="pLh" min="1.4" max="2.1" step="0.05" value="${prefs.lh}"></label>
         <label class="field"><span>Zeilenlänge: <b id="vMe">${prefs.measure}</b> Geviert</span><input type="range" id="pMe" min="28" max="48" step="1" value="${prefs.measure}"></label>
+        <h4>Seiten und Prüfung</h4>
+        <label class="opt"><input type="checkbox" id="pPages" ${prefs.pages !== false ? 'checked' : ''}><span>Seitenansicht: Seitenwechsel wie im Buch (Format aus dem Buchsatz)</span></label>
+        <label class="opt"><input type="checkbox" id="pLive" ${prefs.live !== false ? 'checked' : ''}><span>Satzzeichen beim Schreiben prüfen (rot: Fehler, blau: Hinweis). Läuft nur auf diesem Gerät, ohne KI.</span></label>
+        <label class="opt"><input type="checkbox" id="pLiveK" ${prefs.liveKomma !== false ? 'checked' : ''}><span>Kommahinweise vor «dass», «weil», «wenn» …</span></label>
+        ${prefs.liveIgnore && prefs.liveIgnore.length ? '<p class="hint">' + prefs.liveIgnore.length + ' ignorierte Stellen. <button class="link" id="pLiveReset">Zurücksetzen</button></p>' : ''}
         <h4>Fokusmodus</h4>
         <label class="opt"><input type="checkbox" id="pDim" ${prefs.dim ? 'checked' : ''}><span>Aktuellen Absatz hervorheben</span></label>
         <label class="opt"><input type="checkbox" id="pTw" ${prefs.typewriter ? 'checked' : ''}><span>Schreibmaschinenmodus (Zeile bleibt in der Mitte)</span></label>
@@ -1504,6 +1515,10 @@
       bind('pDim', 'dim', e => e.checked); bind('pTw', 'typewriter', e => e.checked); bind('pGoal', 'sessionGoal', e => Math.max(0, +e.value || 0));
       bind('pCmd', 'cmds', e => e.checked); bind('pFill', 'fillers', e => e.checked); bind('pRep', 'repeats', e => e.checked); bind('pRaw', 'keepRaw', e => e.checked);
       bind('pRate', 'rate', e => +e.value, 'vRate'); bind('pKi', 'kiConsent', e => e.checked); bind('pDA', 'dictAuto', e => e.checked); bind('pDM', 'dictKiMode', e => e.value); if ($('#pVoice')) bind('pVoice', 'voice', e => e.value);
+      $('#pPages').onchange = e => setPages(e.target.checked);
+      $('#pLive').onchange = e => { prefs.live = e.target.checked; savePrefs(); liveRun(); };
+      $('#pLiveK').onchange = e => { prefs.liveKomma = e.target.checked; savePrefs(); lv.cache = new WeakMap(); liveRun(); };
+      if ($('#pLiveReset')) $('#pLiveReset').onclick = () => { prefs.liveIgnore = []; lv.ignore = new Set(); savePrefs(); liveRun(); renderAside(); };
       $('#pAuto').onchange = e => { prefs.mode = e.target.checked ? 'auto' : 'hell'; savePrefs(); applyView(); renderAside(); };
       $('#modeSeg').onclick = e => { const m = e.target.dataset.m; if (!m) return; prefs.mode = m; savePrefs(); applyView(); renderAside(); };
     }
@@ -1671,6 +1686,7 @@
 
   function saveSatz(patch) {
     st.meta.satz = Object.assign(satzSettings(), patch);
+    pv.geo = null; schedulePaginate(300);
     clearTimeout(sz.saveT); sz.saveT = setTimeout(() => st.store.updateProject(st.pid, { satz: st.meta.satz }).then(m => { st.meta = Object.assign(m, { satz: st.meta.satz }); }).catch(() => toast('Einstellungen konnten nicht gesichert werden.')), 600);
     scheduleRelayout();
   }
@@ -1786,7 +1802,7 @@
   async function bookForExport() {
     await flush();
     const s = satzSettings(), chapters = [];
-    for (const id of st.meta.order) { const r = await st.store.loadChapter(id); chapters.push({ title: r.header.title, html: r.html || '' }); }
+    for (const id of st.meta.order) { const r = await st.store.loadChapter(id); chapters.push({ title: r.header.title, html: r.html || '', kommentare: r.header.kommentare || [] }); }
     return { title: st.meta.title, subtitle: st.meta.subtitle, author: st.meta.author, lang: 'de-CH', year: s.jahr, impressum: s.impressumText, widmung: s.widmung, font: SATZ.SCHRIFTEN[s.schrift], chapters, isbn: s.isbn };
   }
   async function exportBook(kind) {
@@ -1798,7 +1814,13 @@
         delete book.isbn; // Die ISBN im Buchsatz gilt für die Druckausgabe; ein E-Book braucht eine eigene.
         if (st.meta.cover) { try { const blob = await coverJpeg(); if (blob) { book.cover = { bytes: new Uint8Array(await blob.arrayBuffer()), type: 'image/jpeg' }; extra = ' mit Umschlagbild'; } } catch (e) { extra = ' ohne Umschlagbild (konnte nicht gezeichnet werden)'; } }
         bytes = E_X.buildEpub(book, fz, new Date()); name = fileBase() + '.epub'; mime = 'application/epub+zip';
-      } else { bytes = E_X.buildDocx(book, fz, new Date()); name = fileBase() + '.docx'; mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'; }
+      } else {
+        const n = book.chapters.reduce((x, c) => x + c.kommentare.length, 0);
+        if (n) {
+          const ans = await dialog({ title: 'Kommentare mitnehmen?', text: 'Dein Manuskript hat ' + n + (n === 1 ? ' Kommentar' : ' Kommentare') + '. Word zeigt sie am Rand wie eigene Kommentare. Nimm sie nur mit, wenn die Datei für dich oder dein Lektorat ist.', okText: 'Mit Kommentaren', cancelText: 'Ohne Kommentare' });
+          book.kommentare = !!ans; if (ans) extra = ' mit ' + n + (n === 1 ? ' Kommentar' : ' Kommentaren');
+        }
+        bytes = E_X.buildDocx(book, fz, new Date()); name = fileBase() + '.docx'; mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'; }
       const r = await saveFile(name, new Blob([bytes], { type: mime }));
       if (r === 'saved' && extra) toast('«' + name + '» wurde übergeben' + extra + '.');
       if (r === 'failed') dialog({ title: 'Datei erstellt, aber nicht gespeichert', text: 'Diese Ansicht kann keine Dateien speichern. Öffne Wortwerk in der Claude-App oder im Browser und versuche es dort.', cancelText: null });
@@ -2094,6 +2116,10 @@
     ['Kapitelleiste ein/aus', '⌘⇧L', toggleSide],
     ['Zwischentitel', '⌥⌘2', commands.h2], ['Unterer Zwischentitel', '⌥⌘3', commands.h3], ['Zitat', '', commands.quote], ['Szenentrenner', '⌘⇧Enter', commands.scene],
     ['Tastenkürzel anzeigen', '⌘/', showShortcuts],
+    ['Kommentar zur Auswahl', '⌥⌘A', () => addComment()],
+    [pagesOn() ? 'Endlosansicht (ohne Seiten)' : 'Seitenansicht (mit Seitenwechseln)', '', () => setPages(!pagesOn())],
+    ['Seitenübersicht und Gehe zu Seite', '⌥⌘J', pageOverview, !pagesOn()],
+    ['Nächste Seite', '⌥⌘↓', () => stepPage(1), !pagesOn()], ['Vorherige Seite', '⌥⌘↑', () => stepPage(-1), !pagesOn()],
     ['Jetzt auf dem Mac sichern', '', () => macBackup(true), !(st.mac && st.mac.d.fs)],
     ['Zur Bibliothek', '', showLibrary]
   ].concat(st.meta ? st.meta.order.map((id, i) => ['Kapitel ' + (i + 1) + ': ' + ((st.chapters.get(id) || {}).title || ''), '', () => openChapter(id)]) : []);
@@ -2136,6 +2162,474 @@
   $('#toggleSide').onclick = toggleSide;
   $('#toLib').onclick = showLibrary;
 
+  /* ---------- Seitenansicht: Seitenwechsel schon beim Schreiben ----------
+     Die Seiten entstehen ohne Eingriff in den Text: Am Seitenende bekommt ein Absatz ein schwebendes,
+     unsichtbares Band (float + shape-outside), über das die nächste Zeile auf die neue Seite springt.
+     Geändert werden nur Attribute, nie Textknoten; Cursor, Auswahl und Rückgängig bleiben intakt.
+     Beim Sichern werden diese Attribute entfernt (serialize). */
+  const pv = { geo: null, pages: 1, firsts: [], timer: 0, cur: 1, lastMs: 0 };
+  const PB_CLS = ['pb', 'pbt'];
+  const pagesOn = () => prefs.pages !== false && !!st.cid;
+
+  function pageGeo() {
+    const s = satzSettings(), f = SATZ.FORMATE[s.format] || SATZ.FORMATE['125x205'];
+    const desk = $('#desk'), avail = Math.max(320, desk.clientWidth - 40);
+    const sizeMM = s.size * 25.4 / 72;
+    let fs = prefs.fs, k = fs / sizeMM;
+    if (f.w * k > avail) { k = avail / f.w; fs = k * sizeMM; }
+    const nLines = Math.max(8, Math.floor((f.h * SATZ.MM - s.unten * SATZ.MM - (s.oben * SATZ.MM + s.size)) / s.lead) + 1);
+    const lh = fs * s.lead / s.size;
+    return { fs, k, lh, nLines, pageW: f.w * k, pageH: f.h * k, side: (s.innen + s.aussen) / 2 * k, top: s.oben * k, bottom: f.h * k - s.oben * k - nLines * lh,
+      textH: nLines * lh, gap: 26, justify: !!s.blocksatz, format: f.name };
+  }
+
+  function clearBands(root) {
+    root.querySelectorAll('.pb,.pbt').forEach(el => {
+      el.classList.remove(...PB_CLS);
+      el.style.removeProperty('--pbh'); el.style.removeProperty('--pbs'); el.style.removeProperty('--pbt');
+      if (!el.getAttribute('style')) el.removeAttribute('style');
+      if (!el.className) el.removeAttribute('class');
+    });
+  }
+  /* Gereinigtes HTML eines Blocks (für Vergleiche, unabhängig von Seitenbändern und Markierungen) */
+  function cleanOuter(el) {
+    const c = el.cloneNode(true); const w = document.createElement('div'); w.append(c);
+    w.querySelectorAll('[style]').forEach(n => n.removeAttribute('style'));
+    w.querySelectorAll('.cur,.pb,.pbt').forEach(n => { n.classList.remove('cur', ...PB_CLS); if (!n.className) n.removeAttribute('class'); });
+    return w.innerHTML;
+  }
+
+  function schedulePaginate(ms) {
+    clearTimeout(pv.timer);
+    pv.timer = setTimeout(paginate, ms == null ? 180 : ms);
+  }
+
+  function paginate() {
+    clearTimeout(pv.timer);
+    const studio = $('#studio'), sheet = $('#sheet');
+    if (!pagesOn()) {
+      studio.classList.remove('pages'); clearBands(editor); sheet.style.removeProperty('min-height');
+      $('#pgs').innerHTML = ''; $('#pageNav').classList.add('hidden'); pv.pages = 1; positionComments(); return;
+    }
+    const t0 = performance.now();
+    const g = pv.geo = pageGeo();
+    studio.classList.add('pages');
+    studio.classList.toggle('pjust', g.justify);
+    const sv = sheet.style;
+    sv.setProperty('--pw', g.pageW + 'px'); sv.setProperty('--pside', g.side + 'px'); sv.setProperty('--ptop', g.top + 'px');
+    sv.setProperty('--pfs', g.fs + 'px'); sv.setProperty('--plh', g.lh + 'px'); sv.setProperty('--pbot', g.bottom + 'px');
+    clearBands(editor);
+    const P = g.pageH + g.gap;
+    const textTop = k => k * P + g.top, textBot = k => k * P + g.top + g.textH;
+    const pageOf = y => Math.max(0, Math.floor((y - g.top + 0.5) / P));
+    const E = editor.offsetTop;
+    const kids = [...editor.children];
+    // Lesephase: alles in einem Zug messen
+    const ms = kids.map(el => {
+      const cs = getComputedStyle(el);
+      const padT = parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth), padB = parseFloat(cs.paddingBottom) + parseFloat(cs.borderBottomWidth);
+      return { el, top: el.offsetTop, h: el.offsetHeight, padT, padB, lh: parseFloat(cs.lineHeight) || g.lh, mb: parseFloat(cs.marginBottom) || 0, mt: parseFloat(cs.marginTop) || 0 };
+    });
+    // Rechenphase
+    let S = 0;
+    const writes = [], firsts = [{ i: 0, line: 0 }];
+    const notePage = (k, i, line) => { while (firsts.length <= k) firsts.push({ i, line }); };
+    ms.forEach((m, i) => {
+      const el = m.el, tag = el.tagName;
+      if (tag === 'HR') {
+        const y0 = E + m.top + S, k = pageOf(y0);
+        if (y0 + m.h > textBot(k) + 0.5 && y0 > textTop(k) + 0.5) { const push = textTop(k + 1) - y0; writes.push([el, 'pbt', push]); S += push; notePage(k + 1, i, 0); }
+        return;
+      }
+      const n = Math.max(1, Math.round((m.h - m.padT - m.padB) / m.lh));
+      const S0 = S, bands = [];
+      const base = E + m.top + m.padT;
+      if (tag === 'H2' || tag === 'H3') {
+        const y = base + S, k = pageOf(y), nx = ms[i + 1];
+        const need = n * m.lh + m.mb + (nx ? (nx.mt > m.mb ? nx.mt - m.mb : 0) + nx.padT + 2 * nx.lh : 0);
+        if (y + need > textBot(k) + 0.5 && y > textTop(k) + 0.5) { const push = textTop(k + 1) - y; bands.push([1, push - 1]); S += push; notePage(k + 1, i, 0); }
+      }
+      for (let j = 0; j < n; j++) {
+        const y = base + j * m.lh + S, k = pageOf(y);
+        if (y + m.lh > textBot(k) + 0.5) {
+          const push = textTop(k + 1) - y;
+          if (push > 0.5) { bands.push([j * m.lh + (S - S0) + 1, push - 1]); S += push; }
+          notePage(k + 1, i, j);
+        } else if (j === 0 || k >= firsts.length) notePage(k, i, j);
+      }
+      if (bands.length) writes.push([el, 'pb', bands]);
+    });
+    // Schreibphase
+    for (const [el, kind, v] of writes) {
+      el.classList.add(kind);
+      if (kind === 'pbt') { el.style.setProperty('--pbt', v.toFixed(2) + 'px'); continue; }
+      const pts = [];
+      v.forEach(([a, h]) => { pts.push('0 ' + a.toFixed(2) + 'px', '100% ' + a.toFixed(2) + 'px', '100% ' + (a + h).toFixed(2) + 'px', '0 ' + (a + h).toFixed(2) + 'px'); });
+      const last = v[v.length - 1];
+      el.style.setProperty('--pbh', (last[0] + last[1]).toFixed(2) + 'px');
+      el.style.setProperty('--pbs', 'polygon(' + pts.join(', ') + ')');
+    }
+    const end = E + editor.offsetHeight;
+    const N = Math.max(1, pageOf(end - 1) + 1, firsts.length);
+    pv.pages = N; pv.firsts = firsts.slice(0, N);
+    sheet.style.minHeight = (N * P - g.gap) + 'px';
+    const pgs = $('#pgs');
+    while (pgs.children.length > N) pgs.lastChild.remove();
+    while (pgs.children.length < N) { const d = document.createElement('div'); d.className = 'pg'; d.innerHTML = '<span class="pn"></span>'; pgs.append(d); }
+    [...pgs.children].forEach((d, k) => { d.style.top = (k * P) + 'px'; d.style.height = g.pageH + 'px'; d.firstChild.textContent = k + 1; });
+    $('#pageNav').classList.remove('hidden');
+    pv.lastMs = performance.now() - t0;
+    $('#pageNav').dataset.pages = N; $('#pageNav').dataset.ms = Math.round(pv.lastMs);
+    updatePageNav();
+    positionComments();
+  }
+
+  function sheetY() { const sheet = $('#sheet'); return sheet.offsetTop; }
+  function currentPage() {
+    if (!pv.geo) return 1;
+    const desk = $('#desk'), P = pv.geo.pageH + pv.geo.gap;
+    const y = desk.scrollTop + desk.clientHeight * 0.35 - sheetY();
+    return Math.min(pv.pages, Math.max(1, Math.floor(y / P) + 1));
+  }
+  function updatePageNav() {
+    if (!pagesOn()) return;
+    pv.cur = currentPage();
+    $('#pgNum').textContent = 'Seite ' + pv.cur + ' von ' + pv.pages;
+    const idx = st.meta ? st.meta.order.indexOf(st.cid) : -1;
+    $('#pgPrev').disabled = pv.cur <= 1 && idx <= 0;
+    $('#pgNext').disabled = pv.cur >= pv.pages && (idx < 0 || idx >= st.meta.order.length - 1);
+    $('#pgPrev').title = pv.cur <= 1 ? 'Vorheriges Kapitel (letzte Seite)' : 'Vorherige Seite (⌥⌘↑)';
+    $('#pgNext').title = pv.cur >= pv.pages ? 'Nächstes Kapitel' : 'Nächste Seite (⌥⌘↓)';
+  }
+  $('#desk').addEventListener('scroll', () => { if (pagesOn()) { cancelAnimationFrame(pv.raf); pv.raf = requestAnimationFrame(() => { updatePageNav(); }); } }, { passive: true });
+
+  function goToPage(n, caret) {
+    if (!pv.geo) return;
+    n = Math.min(pv.pages, Math.max(1, n));
+    const desk = $('#desk'), P = pv.geo.pageH + pv.geo.gap;
+    const old = desk.style.scrollBehavior; desk.style.scrollBehavior = 'auto';
+    desk.scrollTop = sheetY() + (n - 1) * P - 14;
+    desk.style.scrollBehavior = old;
+    if (caret !== false) {
+      const f = pv.firsts[n - 1];
+      const el = f && editor.children[f.i];
+      if (el) {
+        const sr = $('#sheet').getBoundingClientRect();
+        const x = sr.left + pv.geo.side + 2, y = sr.top + (n - 1) * P + pv.geo.top + pv.geo.lh / 2;
+        let r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+        if (!r || !editor.contains(r.startContainer)) { r = document.createRange(); r.selectNodeContents(el); r.collapse(true); }
+        editor.focus({ preventScroll: true });
+        const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+        desk.style.scrollBehavior = 'auto'; desk.scrollTop = sheetY() + (n - 1) * P - 14; desk.style.scrollBehavior = old;
+      }
+    }
+    updatePageNav();
+  }
+  async function stepPage(d) {
+    if (!pagesOn()) return;
+    const cur = currentPage(), order = st.meta.order, idx = order.indexOf(st.cid);
+    if (d < 0 && cur <= 1) { if (idx > 0) { await openChapter(order[idx - 1]); paginate(); goToPage(pv.pages); } return; }
+    if (d > 0 && cur >= pv.pages) { if (idx >= 0 && idx < order.length - 1) { await openChapter(order[idx + 1]); paginate(); goToPage(1); } return; }
+    goToPage(cur + d);
+  }
+  function pageOverview() {
+    if (!pagesOn()) { toast('Die Seitenübersicht gibt es in der Seitenansicht.'); return; }
+    paginate();
+    const node = document.createElement('div');
+    const snip = f => { const el = editor.children[f.i]; if (!el) return ''; const t = blockText(el).replace(/\s+/g, ' ').trim(); return (f.line ? '… ' : '') + (el.tagName === 'HR' ? '❦' : t.slice(0, 70)); };
+    node.innerHTML = '<div class="pgjump"><label>Gehe zu Seite <input type="number" id="pgGo" min="1" max="' + pv.pages + '" value="' + currentPage() + '"></label></div>' +
+      '<ol class="pglist">' + pv.firsts.map((f, k) => '<li><button data-p="' + (k + 1) + '" class="' + (k + 1 === currentPage() ? 'on' : '') + '"><b>' + (k + 1) + '</b><span>' + esc(snip(f)) + '</span></button></li>').join('') + '</ol>' +
+      '<p class="hint">Die Seiten entsprechen dem Format «' + esc(pv.geo.format) + '» aus dem Buchsatz. Sie sind eine Annäherung: Den genauen Umbruch mit Silbentrennung macht der Buchsatz.</p>';
+    const done = dialog({ title: 'Seiten in «' + ((st.chapters.get(st.cid) || {}).title || 'Kapitel') + '»', node, okText: 'Gehe zu Seite', cancelText: 'Schliessen' });
+    let pick = 0;
+    node.querySelector('.pglist').onclick = e => { const b = e.target.closest('[data-p]'); if (!b) return; pick = +b.dataset.p; node.closest('.dlg').querySelector('.row .btn:not(.primary)').click(); };
+    done.then(ok => { if (pick) goToPage(pick); else if (ok) goToPage(+node.querySelector('#pgGo').value || 1); });
+    setTimeout(() => node.querySelector('.pglist .on')?.scrollIntoView({ block: 'center' }), 30);
+  }
+  function setPages(on) { prefs.pages = !!on; savePrefs(); paginate(); if (on) goToPage(currentPage(), false); if (st.asideTab === 'ansicht') renderAside(); toast(on ? 'Seitenansicht: Seitenwechsel wie im Buch.' : 'Endlosansicht: fortlaufendes Papier.'); }
+  $('#pgPrev').onclick = () => stepPage(-1);
+  $('#pgNext').onclick = () => stepPage(1);
+  $('#pgNum').onclick = pageOverview;
+  $('#pagesBtn').onclick = () => setPages(!pagesOn());
+  if (typeof ResizeObserver !== 'undefined') { let lastW = 0; new ResizeObserver(es => { const w = Math.round(es[0].contentRect.width); if (w !== lastW && st.cid) { lastW = w; schedulePaginate(120); } }).observe($('#desk')); }
+  else window.addEventListener('resize', () => schedulePaginate(250));
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', () => schedulePaginate(50));
+
+  /* ---------- Live-Prüfung: Satzzeichen und Kommas, lokal und ohne KI ---------- */
+  const LV = window.WWLive;
+  const lv = { cache: new WeakMap(), issues: [], timer: 0, act: null, ignore: new Set(prefs.liveIgnore || []) };
+  const liveOn = () => prefs.live !== false && hasHL && !!st.cid;
+  function scheduleLive(ms) { clearTimeout(lv.timer); lv.timer = setTimeout(liveRun, ms == null ? 450 : ms); }
+  function liveRun() {
+    clearTimeout(lv.timer);
+    if (!hasHL) return;
+    if (!liveOn()) { CSS.highlights.delete('lf'); CSS.highlights.delete('lh'); lv.issues = []; return; }
+    const act = currentBlock(); lv.act = act;
+    const lf = [], lh = [], issues = [];
+    for (const el of editor.children) {
+      if (el.tagName === 'HR') continue;
+      const txt = blockText(el), aktiv = el === act && document.activeElement === editor;
+      let c = lv.cache.get(el);
+      if (!c || c.t !== txt || c.a !== aktiv) {
+        c = { t: txt, a: aktiv, f: LV.check(txt, { aktiv, kommas: prefs.liveKomma !== false, schluss: el.tagName === 'P' || el.tagName === 'BLOCKQUOTE' }) };
+        lv.cache.set(el, c);
+      }
+      for (const f of c.f) {
+        const key = C.hash(LV.ignoreKey(txt, f));
+        if (lv.ignore.has(key)) continue;
+        const r = textRange(el, f.start, f.end); if (!r) continue;
+        issues.push({ el, f, r, key, t: txt });
+        (f.art === 'fehler' ? lf : lh).push(r);
+      }
+    }
+    lv.issues = issues;
+    const a = new Highlight(...lf), b = new Highlight(...lh); a.priority = 2; b.priority = 1;
+    CSS.highlights.set('lf', a); CSS.highlights.set('lh', b);
+  }
+  function applyLiveFix(iss) {
+    if (!iss.el.isConnected || blockText(iss.el) !== iss.t) { liveRun(); toast('Die Stelle hat sich verändert. Bitte noch einmal anklicken.'); return; }
+    const fx = iss.f.fix, r = textRange(iss.el, fx.start, fx.end); if (!r) return;
+    editor.focus({ preventScroll: true });
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    if (fx.neu) document.execCommand('insertText', false, fx.neu); else document.execCommand('delete');
+    scheduleLive(30);
+  }
+  function ignoreLive(iss) {
+    lv.ignore.add(iss.key);
+    prefs.liveIgnore = [...lv.ignore].slice(-800); savePrefs();
+    liveRun();
+  }
+
+  /* ---------- Markierungen direkt im Text: KI-Vorschläge, Änderungen, Kommentare ---------- */
+  const km = { list: [], ranges: [], timer: 0 };
+  function chapterItems() {
+    const a = rv.cid === st.cid ? rv.items.map(it => Object.assign(it, { src: 'pruefen' })) : [];
+    const b = lk.cid === st.cid ? lk.items.map(it => Object.assign(it, { src: 'lektorat' })) : [];
+    return a.concat(b).filter(it => it.blk && it.status !== 'veraltet');
+  }
+  function markInline() {
+    if (!hasHL) return;
+    const open = [], done = [], note = [];
+    km.inline = [];
+    if (st.cid) for (const it of chapterItems()) {
+      if (it.status === 'offen' || it.status === 'übernommen') {
+        if (it.quiet) continue;
+        const r = itemRange(it); if (!r || r.collapsed) continue;
+        km.inline.push({ it, r });
+        (it.status === 'übernommen' ? done : it.neu ? open : note).push(r);
+      }
+    }
+    const set = (n, list, p) => { const h = new Highlight(...list); h.priority = p; CSS.highlights.set(n, h); };
+    set('kio', open, 4); set('kid', done, 3); set('kib', note, 3);
+    markComments();
+  }
+  function scheduleInline() { clearTimeout(km.timer); km.timer = setTimeout(markInline, 300); }
+
+  /* Kommentare: im Kapitelkopf gespeichert, über Zitat und Umfeld im Text verankert */
+  function comments() { const c = st.chapters.get(st.cid); return (c && c.kommentare) || []; }
+  async function saveComments(list) {
+    const h = await st.store.updateChapter(st.cid, { kommentare: list });
+    st.chapters.set(st.cid, Object.assign(st.chapters.get(st.cid) || {}, h));
+    markComments();
+  }
+  function commentRange(k) {
+    let best = null;
+    for (const el of editor.children) {
+      if (el.tagName === 'HR') continue;
+      const t = blockText(el); let i = t.indexOf(k.quote);
+      while (i >= 0) {
+        let sc = 0;
+        const b = t.slice(0, i), a = t.slice(i + k.quote.length);
+        for (let j = 1; j <= Math.min(k.before.length, b.length) && k.before[k.before.length - j] === b[b.length - j]; j++) sc++;
+        for (let j = 0; j < Math.min(k.after.length, a.length) && k.after[j] === a[j]; j++) sc++;
+        if (!best || sc > best.sc) best = { el, i, sc };
+        i = t.indexOf(k.quote, i + 1);
+      }
+    }
+    return best ? textRange(best.el, best.i, best.i + k.quote.length) : null;
+  }
+  function markComments() {
+    km.ranges = comments().map(k => ({ k, r: commentRange(k) }));
+    if (hasHL) { const h = new Highlight(...km.ranges.filter(x => x.r).map(x => x.r)); h.priority = 0; CSS.highlights.set('kom', h); }
+    positionComments();
+  }
+  function positionComments() {
+    const col = $('#komCol'); if (!col) return;
+    const list = st.cid ? km.ranges : [];
+    col.classList.toggle('hidden', !list.length);
+    if (!list.length) { col.innerHTML = ''; return; }
+    const sheet = $('#sheet'), sr = sheet.getBoundingClientRect(), desk = $('#desk');
+    const room = desk.getBoundingClientRect().right - sr.right - 24;
+    col.classList.toggle('pins', room < 250);
+    const ordered = list.map(x => ({ x, y: x.r ? x.r.getBoundingClientRect().top - sr.top : -1 })).sort((a, b) => a.y - b.y);
+    col.innerHTML = ordered.map(({ x }, n) => {
+      const k = x.k, who = k.quelle === 'lektorat' ? 'Lektorat' + (k.rolle ? ' · ' + (LEK.rolle(k.rolle) || {}).name : '') : 'Notiz';
+      return `<div class="kom ${x.r ? '' : 'lost'}" data-id="${esc(k.id)}" tabindex="0" role="note" aria-label="Kommentar ${n + 1}">
+        <span class="pin">${n + 1}</span>
+        <div class="kbody"><div class="kmeta">${esc(who)} · ${esc(new Date(k.ts || Date.now()).toLocaleDateString('de-CH'))}${x.r ? '' : ' · <b>Stelle nicht mehr gefunden</b>'}</div>
+        <div class="kq">«${esc(k.quote.length > 60 ? k.quote.slice(0, 57) + '…' : k.quote)}»</div>
+        <div class="kt">${esc(k.text).replace(/\n/g, '<br>')}</div>
+        <div class="kact"><button class="link" data-a="edit">Bearbeiten</button><button class="link" data-a="del">Erledigt</button></div></div></div>`;
+    }).join('');
+    // ohne Überlappung untereinander stapeln
+    let minY = 0;
+    [...col.children].forEach((c, n) => {
+      const y = Math.max(ordered[n].y < 0 ? 0 : ordered[n].y, minY);
+      c.style.top = y + 'px'; minY = y + c.offsetHeight + 8;
+    });
+  }
+  $('#komCol').addEventListener('click', e => {
+    const card = e.target.closest('.kom'); if (!card) return;
+    const x = km.ranges.find(z => z.k.id === card.dataset.id); if (!x) return;
+    const a = e.target.dataset.a;
+    if (a === 'del') { removeComment(x.k); return; }
+    if (a === 'edit') { editComment(x.k, x.r); return; }
+    if (x.r) { flashRange(x.r); if ($('#komCol').classList.contains('pins')) openPop(x.r.getBoundingClientRect(), commentPopHtml(x.k), commentPopWire(x.k, x.r)); }
+  });
+  function flashRange(r) {
+    const top = r.getBoundingClientRect().top - $('#desk').getBoundingClientRect().top;
+    if (top < 40 || top > $('#desk').clientHeight - 60) $('#desk').scrollTop += top - $('#desk').clientHeight / 3;
+    if (hasHL) { CSS.highlights.set('komon', new Highlight(r)); setTimeout(() => CSS.highlights.delete('komon'), 1400); }
+  }
+  function selectionAnchor() {
+    const sel = getSelection(); if (!sel.rangeCount || !editor.contains(sel.anchorNode)) return null;
+    let r = sel.getRangeAt(0);
+    let el = r.startContainer; while (el && el.parentNode !== editor) el = el.parentNode;
+    if (!el || el.nodeType !== 1 || el.tagName === 'HR') return null;
+    const pre = document.createRange(); pre.selectNodeContents(el); pre.setEnd(r.startContainer, r.startOffset);
+    const t = blockText(el); let s = pre.toString().length, e;
+    if (r.collapsed) {
+      // Wort am Cursor
+      const re = /[\p{L}\p{N}’'-]+/gu; let m; s = Math.min(s, t.length); e = s;
+      while ((m = re.exec(t))) { if (m.index <= s && m.index + m[0].length >= s) { s = m.index; e = m.index + m[0].length; break; } }
+      if (s === e) return null;
+    } else {
+      e = el.contains(r.endContainer) ? (() => { const p2 = document.createRange(); p2.selectNodeContents(el); p2.setEnd(r.endContainer, r.endOffset); return p2.toString().length; })() : t.length;
+    }
+    const quote = t.slice(s, e); if (!quote.trim()) return null;
+    return { quote, before: t.slice(Math.max(0, s - 40), s), after: t.slice(e, e + 40), range: textRange(el, s, e) };
+  }
+  async function addComment(preset) {
+    if (!st.cid) return;
+    const a = preset || selectionAnchor();
+    if (!a) { toast('Markiere zuerst die Textstelle, die du kommentieren willst.'); return; }
+    if (hasHL && a.range) CSS.highlights.set('komon', new Highlight(a.range));
+    const node = document.createElement('div');
+    node.innerHTML = '<p class="hint">Zu «' + esc(a.quote.length > 80 ? a.quote.slice(0, 77) + '…' : a.quote) + '». Der Kommentar steht am Rand und verändert deinen Text nicht.</p><textarea id="komText" rows="4" aria-label="Kommentar"></textarea>';
+    const p = dialog({ title: 'Kommentar', node, okText: 'Kommentieren', cancelText: 'Abbrechen' });
+    setTimeout(() => node.querySelector('textarea').focus(), 30);
+    node.querySelector('textarea').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); node.closest('.veil')?.querySelector('.btn.primary')?.click(); } });
+    const ok = await p; const text = (node.querySelector('textarea').value || '').trim();
+    if (hasHL) CSS.highlights.delete('komon');
+    if (!ok || !text) return;
+    const k = { id: C.uid('k'), quote: a.quote, before: a.before, after: a.after, text, ts: Date.now(), quelle: (preset && preset.quelle) || 'autor', rolle: preset && preset.rolle };
+    await saveComments(comments().concat([k]));
+    toast('Kommentar gesetzt.');
+  }
+  async function editComment(k) {
+    const node = document.createElement('div');
+    node.innerHTML = '<textarea rows="5" aria-label="Kommentar"></textarea>';
+    node.querySelector('textarea').value = k.text;
+    const p = dialog({ title: 'Kommentar bearbeiten', node, okText: 'Sichern', cancelText: 'Abbrechen' });
+    setTimeout(() => node.querySelector('textarea').focus(), 30);
+    if (!(await p)) return;
+    const text = node.querySelector('textarea').value.trim();
+    if (!text) { removeComment(k); return; }
+    await saveComments(comments().map(x => x.id === k.id ? Object.assign({}, x, { text, ts: Date.now() }) : x));
+  }
+  async function removeComment(k) {
+    const before = comments();
+    await saveComments(before.filter(x => x.id !== k.id));
+    closePop();
+    toast('Kommentar erledigt.', 'Rückgängig', () => saveComments(before));
+  }
+  function commentFromItem(it) {
+    const r = itemRange(it);
+    if (!r) { toast('Diese Stelle wurde inzwischen verändert.'); return; }
+    let el = r.startContainer; while (el && el.parentNode !== editor) el = el.parentNode;
+    const t = blockText(el), pre = document.createRange(); pre.selectNodeContents(el); pre.setEnd(r.startContainer, r.startOffset);
+    const s = pre.toString().length, quote = r.toString();
+    const k = { id: C.uid('k'), quote, before: t.slice(Math.max(0, s - 40), s), after: t.slice(s + quote.length, s + quote.length + 40),
+      text: it.grund + (it.neu ? '\nVorschlag: «' + it.neu + '»' : ''), ts: Date.now(), quelle: 'lektorat', rolle: it.rolle };
+    saveComments(comments().concat([k])).then(() => { it.status = 'erledigt'; renderAside(); markInline(); toast('Als Kommentar an den Rand gesetzt.'); });
+  }
+
+  /* ---------- Kleines Fenster an der Textstelle ---------- */
+  const popEl = $('#inpop');
+  function openPop(rect, html, wire) {
+    popEl.innerHTML = html; popEl.classList.remove('hidden');
+    const w = Math.min(340, innerWidth - 16);
+    popEl.style.width = w + 'px';
+    let x = Math.min(Math.max(8, rect.left), innerWidth - w - 8), y = rect.bottom + 8;
+    popEl.style.left = x + 'px'; popEl.style.top = y + 'px';
+    const h = popEl.offsetHeight; if (y + h > innerHeight - 8) popEl.style.top = Math.max(8, rect.top - h - 8) + 'px';
+    if (wire) wire(popEl);
+  }
+  function closePop() { popEl.classList.add('hidden'); popEl.innerHTML = ''; }
+  const diffHtmlInline = it => KI.diffWords(it.alt, it.neu).map(d => d.t === 'gleich' ? esc(d.s) : '<' + (d.t === 'weg' ? 'del' : 'ins') + '>' + esc(d.s).replace(/\n\n/g, '¶ ') + '</' + (d.t === 'weg' ? 'del' : 'ins') + '>').join('');
+  function commentPopHtml(k) { return '<div class="pk">' + esc(k.quelle === 'lektorat' ? 'Lektorat' : 'Kommentar') + '</div><p>' + esc(k.text).replace(/\n/g, '<br>') + '</p><div class="row"><button class="btn" data-a="edit">Bearbeiten</button><button class="btn" data-a="del">Erledigt</button></div>'; }
+  function commentPopWire(k) { return p => { p.onclick = e => { const a = e.target.dataset.a; if (a === 'del') removeComment(k); if (a === 'edit') { closePop(); editComment(k); } }; }; }
+
+  function hitAt(list, x, y, pad) {
+    for (const o of list) { if (!o.r) continue; for (const c of o.r.getClientRects()) if (x >= c.left - 1 && x <= c.right + 1 && y >= c.top - 2 && y <= c.bottom + (pad || 4)) return o; }
+    return null;
+  }
+  editor.addEventListener('click', e => {
+    if (e.detail > 1) return;
+    const sel = getSelection(); if (sel.rangeCount && !sel.isCollapsed) return;
+    const x = e.clientX, y = e.clientY;
+    const ki = hitAt(km.inline || [], x, y);
+    if (ki) {
+      const it = ki.it, where = it.src === 'lektorat' ? 'Lektorat · ' + (LEK.rolle(it.rolle) || {}).name : 'Prüfung';
+      if (it.status === 'übernommen') {
+        openPop(ki.r.getBoundingClientRect(), `<div class="pk">Geändert · ${esc(where)}</div><div class="rd">${diffHtmlInline(it)}</div><div class="row"><button class="btn" data-a="undo">Rückgängig</button><button class="btn" data-a="ok">Markierung entfernen</button></div>`, p => {
+          p.onclick = ev => { const a = ev.target.dataset.a; if (!a) return; closePop();
+            if (a === 'undo') { if (!revertItem(it)) toast('Nicht mehr direkt möglich, weil du dort weitergeschrieben hast. Der Stand davor liegt in den Versionen.'); else markDirty(); }
+            if (a === 'ok') it.quiet = true;
+            renderAside(); markInline(); };
+        });
+      } else {
+        openPop(ki.r.getBoundingClientRect(), `<div class="pk">${it.neu ? 'Vorschlag' : 'Befund'} · ${esc(where)}</div>${it.neu ? '<div class="rd">' + diffHtmlInline(it) + '</div>' : ''}${it.grund ? '<p>' + esc(it.grund) + '</p>' : ''}
+          <div class="row">${it.neu ? '<button class="btn primary" data-a="ok">Annehmen</button><button class="btn" data-a="no">Ablehnen</button>' : '<button class="btn" data-a="erledigt">Erledigt</button>'}<button class="btn" data-a="kom">Als Kommentar</button></div>`, p => {
+          p.onclick = async ev => { const a = ev.target.dataset.a; if (!a) return; closePop();
+            if (a === 'ok') { await ensureSnapshot(); if (!applyItem(it)) toast('Diese Stelle wurde inzwischen verändert; der Vorschlag passt nicht mehr.'); markDirty(); }
+            if (a === 'no') { if (it.src === 'lektorat') lk.items = lk.items.filter(i => i !== it); else rv.items = rv.items.filter(i => i !== it); }
+            if (a === 'erledigt') it.status = 'erledigt';
+            if (a === 'kom') { commentFromItem(it); return; }
+            renderAside(); markInline(); };
+        });
+      }
+      return;
+    }
+    const li = liveOn() ? hitAt(lv.issues, x, y, 6) : null;
+    if (li) {
+      const f = li.f;
+      openPop(li.r.getBoundingClientRect(), `<div class="pk ${f.art}">${f.art === 'fehler' ? 'Satzzeichen' : f.regel === 'komma' ? 'Komma?' : 'Hinweis'}</div><p>${esc(f.text)}</p>
+        <div class="row">${f.fix ? `<button class="btn primary" data-a="fix">${esc(f.fix.label)}</button>` : ''}<button class="btn" data-a="ign">Ignorieren</button></div>
+        ${f.regel === 'komma' ? '<button class="link" data-a="off">Kommahinweise ausschalten</button>' : ''}`, p => {
+        p.onclick = ev => { const a = ev.target.dataset.a; if (!a) return; closePop(); if (a === 'fix') applyLiveFix(li); if (a === 'ign') ignoreLive(li); if (a === 'off') { prefs.liveKomma = false; savePrefs(); lv.cache = new WeakMap(); liveRun(); toast('Kommahinweise aus. Wieder einschalten unter «Ansicht».'); } };
+      });
+      return;
+    }
+    const kc = hitAt(km.ranges, x, y);
+    if (kc && kc.r) { openPop(kc.r.getBoundingClientRect(), commentPopHtml(kc.k), commentPopWire(kc.k)); return; }
+    closePop();
+  });
+  document.addEventListener('mousedown', e => { if (!popEl.classList.contains('hidden') && !popEl.contains(e.target) && !editor.contains(e.target)) closePop(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !popEl.classList.contains('hidden')) { e.stopPropagation(); closePop(); } }, true);
+  $('#komBtn').addEventListener('mousedown', e => e.preventDefault());
+  $('#komBtn').onclick = () => addComment();
+
+  /* Nach jeder Eingabe: Seiten, Prüfung und Markierungen nachführen */
+  editor.addEventListener('input', () => { closePop(); schedulePaginate(); scheduleLive(); scheduleInline(); });
+  document.addEventListener('selectionchange', () => {
+    if (!st.cid) return;
+    const b = currentBlock();
+    if (b !== lv.act && liveOn()) scheduleLive(250);
+  });
+  editor.addEventListener('blur', () => { if (liveOn()) scheduleLive(200); });
+  function afterOpen() { paginate(); liveRun(); markInline(); closePop(); }
+
   /* ---------- Tastatur ---------- */
   document.addEventListener('keydown', e => {
     const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
@@ -2158,6 +2652,9 @@
     if (mod && e.shiftKey && e.key === 'Enter') { e.preventDefault(); commands.scene(); return; }
     if (mod && e.altKey && (e.code === 'Digit2' || e.code === 'Digit3')) { e.preventDefault(); commands[e.code === 'Digit2' ? 'h2' : 'h3'](); return; }
     if (mod && !e.shiftKey && k === 'f') { e.preventDefault(); openFind(); return; }
+    if (mod && e.altKey && !e.shiftKey && (e.code === 'KeyA' || k === 'a')) { e.preventDefault(); addComment(); return; }
+    if (mod && e.altKey && (e.code === 'KeyJ' || k === 'j')) { e.preventDefault(); pageOverview(); return; }
+    if (mod && e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && pagesOn()) { e.preventDefault(); stepPage(e.key === 'ArrowDown' ? 1 : -1); return; }
     if (mod && !e.shiftKey && k === 's') { e.preventDefault(); flush().then(() => st.store.snapshot(st.cid, 'manuell', 'Von Hand gesichert')).then(() => toast('Gesichert, Version angelegt.')).catch(() => toast('Konto nicht erreichbar; der Text ist auf diesem Gerät gesichert.')); return; }
     if (e.key === 'Escape') {
       if (st.reading) { stopReading(); return; }
@@ -2231,6 +2728,8 @@
         item('Kapitelleiste ein/aus', 'CmdOrCtrl+Shift+L', inBook(toggleSide), 'Sl'),
         item('Werkzeuge ein/aus', 'CmdOrCtrl+Shift+E', inBook(() => st.asideTab ? closeAside() : openAside('gedanken')), 'Se'),
         item('Befehle …', 'CmdOrCtrl+K', inBook(palette), 'k'),
+        item('Seitenansicht ein/aus', '', inBook(() => setPages(!pagesOn()))),
+        item('Seitenübersicht …', '', inBook(pageOverview)),
         { type: 'separator' },
         item('Hell', '', mode('hell')), item('Dunkel', '', mode('dunkel')), item('Sepia', '', mode('sepia')), item('Papier', '', mode('papier')), item('Wie das System', '', mode('auto')),
         { type: 'separator' }, { role: 'togglefullscreen' }

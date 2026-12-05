@@ -341,3 +341,32 @@ test('Bilder: grosse Data-URL in Teilen speichern, ersetzen, exportieren, import
   await s.deleteAsset(a.id);
   assert.equal(await s.loadAsset(a.id), null);
 });
+
+test('Kommentare: im Kapitelkopf gespeichert, bereinigt, exportiert und importiert', async () => {
+  const { s } = mk();
+  const p = await s.createProject({ title: 'Kommentare' });
+  const cid = p.order[0];
+  await s.saveChapter(cid, '<p>Mein Vater trank jeden Abend zwei Flaschen Wein.</p>');
+  const h = await s.updateChapter(cid, { kommentare: [
+    { id: 'k1', quote: 'zwei Flaschen', before: 'jeden Abend ', after: ' Wein.', text: 'Mit Marco klären.', ts: 5, quelle: 'autor' },
+    { id: 'k2', quote: '', text: 'ohne Stelle' }, { quote: 'Vater', text: 42 }, null,
+    { id: 'k3', quote: 'Wein', text: 'Lektorat sagt …', quelle: 'unbekannt', html: '<script>', ts: 'x' }
+  ] });
+  assert.equal(h.kommentare.length, 2);
+  assert.deepEqual(Object.keys(h.kommentare[1]).sort(), ['after', 'before', 'id', 'quelle', 'quote', 'rolle', 'text', 'ts'].sort());
+  assert.equal(h.kommentare[1].quelle, 'autor');
+  assert.equal(h.kommentare[1].ts, 0);
+  // Speichern des Textes lässt die Kommentare stehen
+  await s.saveChapter(cid, '<p>Damals trank mein Vater jeden Abend zwei Flaschen Wein.</p>');
+  assert.equal((await s.loadChapter(cid)).header.kommentare.length, 2);
+  // Projektdatei
+  const file = await s.exportProject(p.id);
+  assert.equal(file.chapters[0].kommentare[0].text, 'Mit Marco klären.');
+  const { meta } = await s.importProject(JSON.stringify(file));
+  const r = await s.loadChapter(meta.order[0]);
+  assert.equal(r.header.kommentare.length, 2);
+  assert.equal(r.header.kommentare[0].quote, 'zwei Flaschen');
+  // Kapitel ohne Kommentare: Datei bleibt wie bisher (kein leeres Feld)
+  const p2 = await s.createProject({ title: 'Ohne' });
+  assert.ok(!('kommentare' in (await s.exportProject(p2.id)).chapters[0]));
+});

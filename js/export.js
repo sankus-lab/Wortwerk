@@ -125,6 +125,49 @@
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
   const wText = t => '<w:t xml:space="preserve">' + xml(t) + '</w:t>';
   const wRuns = runs => runs.map(r => '<w:r>' + (r.s !== 'r' ? '<w:rPr>' + (r.s.includes('b') ? '<w:b/>' : '') + (r.s.includes('i') ? '<w:i/>' : '') + '</w:rPr>' : '') + wText(r.t) + '</w:r>').join('');
+  /* Läufe mit Kommentar-Ankern: marks = [{ s, e, id }] in Zeichen des Absatztexts */
+  function wRunsC(runs, marks) {
+    if (!marks || !marks.length) return wRuns(runs);
+    const ev = [];
+    marks.forEach(m => { ev.push({ at: m.s, k: 0, id: m.id }); ev.push({ at: m.e, k: 1, id: m.id }); });
+    ev.sort((a, b) => a.at - b.at || b.k - a.k);
+    const tag = e => e.k === 0 ? '<w:commentRangeStart w:id="' + e.id + '"/>' : '<w:commentRangeEnd w:id="' + e.id + '"/><w:r><w:rPr><w:rStyle w:val="Kommentarzeichen"/></w:rPr><w:commentReference w:id="' + e.id + '"/></w:r>';
+    let out = '', pos = 0, ei = 0;
+    for (const r of runs) {
+      let t = r.t, start = pos;
+      const end = pos + t.length;
+      while (ei < ev.length && ev[ei].at <= end) {
+        const cut = ev[ei].at - start;
+        if (cut > 0) { out += wRuns([{ t: t.slice(0, cut), s: r.s }]); t = t.slice(cut); start += cut; }
+        out += tag(ev[ei]); ei++;
+      }
+      if (t) out += wRuns([{ t, s: r.s }]);
+      pos = end;
+    }
+    while (ei < ev.length) out += tag(ev[ei++]);
+    return out;
+  }
+  /* Kommentar im Kapitel finden: Zitat plus möglichst viel passendes Umfeld */
+  function anchorComments(blocks, kommentare) {
+    const texts = blocks.map(b => b.runs.map(r => r.t).join(''));
+    const per = new Map(), lost = [];
+    (kommentare || []).forEach(k => {
+      let best = null;
+      texts.forEach((t, bi) => {
+        let i = t.indexOf(k.quote);
+        while (i >= 0) {
+          let sc = 0; const b = t.slice(0, i), a = t.slice(i + k.quote.length), kb = k.before || '', ka = k.after || '';
+          for (let j = 1; j <= Math.min(kb.length, b.length) && kb[kb.length - j] === b[b.length - j]; j++) sc++;
+          for (let j = 0; j < Math.min(ka.length, a.length) && ka[j] === a[j]; j++) sc++;
+          if (!best || sc > best.sc) best = { bi, i, sc };
+          i = t.indexOf(k.quote, i + 1);
+        }
+      });
+      if (best) { if (!per.has(best.bi)) per.set(best.bi, []); per.get(best.bi).push({ k, s: best.i, e: best.i + k.quote.length }); }
+      else lost.push(k);
+    });
+    return { per, lost };
+  }
   const wPara = (style, inner, extraPPr) => '<w:p><w:pPr><w:pStyle w:val="' + style + '"/>' + (extraPPr || '') + '</w:pPr>' + inner + '</w:p>';
 
   function stylesXml(font) {
@@ -145,6 +188,8 @@
       st('Zitat', 'Quote', '<w:ind w:left="567" w:right="567" w:firstLine="0"/><w:spacing w:before="120" w:after="120"/>', '', 'Standard') +
       st('Szene', 'Szenentrenner', '<w:jc w:val="center"/><w:spacing w:before="240" w:after="240"/><w:ind w:firstLine="0"/>', '', 'Standard', 'Erstabsatz') +
       st('Impressum', 'Impressum', '<w:jc w:val="left"/><w:ind w:firstLine="0"/>', '<w:sz w:val="20"/>', 'Standard') +
+      '<w:style w:type="paragraph" w:styleId="Kommentartext"><w:name w:val="annotation text"/><w:basedOn w:val="Standard"/><w:pPr><w:ind w:firstLine="0"/><w:jc w:val="left"/><w:spacing w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="20"/></w:rPr></w:style>' +
+      '<w:style w:type="character" w:styleId="Kommentarzeichen"><w:name w:val="annotation reference"/><w:rPr><w:sz w:val="16"/></w:rPr></w:style>' +
       '</w:styles>';
   }
 
@@ -157,16 +202,28 @@
     const imp = ['© ' + (book.year || new Date().getFullYear()) + ' ' + (book.author || ''), 'Alle Rechte vorbehalten.', book.isbn ? 'ISBN ' + book.isbn : '', ...String(book.impressum || '').split('\n')].filter(x => x && x.trim());
     imp.forEach((l, i) => body.push(wPara('Impressum', '<w:r>' + wText(l) + '</w:r>', i === 0 ? '<w:pageBreakBefore/>' : '')));
     if (book.widmung && book.widmung.trim()) body.push(wPara('Szene', '<w:r><w:rPr><w:i/></w:rPr>' + wText(book.widmung.trim()) + '</w:r>', '<w:pageBreakBefore/>'));
-    book.chapters.forEach(c => {
-      body.push(wPara('berschrift1', '<w:r>' + wText(c.title || '') + '</w:r>'));
+    const coms = [];
+    const comId = (k, prefix) => { const id = coms.length; coms.push({ id, k, prefix: prefix || '' }); return id; };
+    book.chapters.forEach((c, ci) => {
+      const kom = book.kommentare ? anchorComments(c.blocks, bookIn.chapters[ci].kommentare) : { per: new Map(), lost: [] };
+      const lostMarks = kom.lost.map(k => ({ s: 0, e: (c.title || '').length, id: comId(k, 'Stelle nicht mehr gefunden: «' + k.quote + '»\n') }));
+      body.push(wPara('berschrift1', wRunsC([{ t: c.title || '', s: 'r' }], lostMarks)));
       let first = true;
-      for (const b of c.blocks) {
-        if (b.type === 'scene') { body.push(wPara('Szene', '<w:r>' + wText('* * *') + '</w:r>')); first = true; continue; }
-        if (b.type === 'h2' || b.type === 'h3') { body.push(wPara(b.type === 'h2' ? 'berschrift2' : 'berschrift3', wRuns(b.runs))); first = true; continue; }
-        if (b.type === 'quote') { body.push(wPara('Zitat', wRuns(b.runs))); first = true; continue; }
-        body.push(wPara(first ? 'Erstabsatz' : 'Standard', wRuns(b.runs))); first = false;
-      }
+      c.blocks.forEach((b, bi) => {
+        const marks = (kom.per.get(bi) || []).map(x => ({ s: x.s, e: x.e, id: comId(x.k) }));
+        if (b.type === 'scene') { body.push(wPara('Szene', '<w:r>' + wText('* * *') + '</w:r>')); first = true; return; }
+        if (b.type === 'h2' || b.type === 'h3') { body.push(wPara(b.type === 'h2' ? 'berschrift2' : 'berschrift3', wRunsC(b.runs, marks))); first = true; return; }
+        if (b.type === 'quote') { body.push(wPara('Zitat', wRunsC(b.runs, marks))); first = true; return; }
+        body.push(wPara(first ? 'Erstabsatz' : 'Standard', wRunsC(b.runs, marks))); first = false;
+      });
     });
+    const t = utcStamp(now || new Date());
+    const comXml = coms.length ? '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:comments ' + W + '>' + coms.map(c => {
+      const who = c.k.quelle === 'lektorat' ? 'Lektorat (KI-Vorschlag)' : (book.author || 'Autor');
+      const ini = who.split(/\s+/).map(w => w[0] || '').join('').slice(0, 3);
+      return '<w:comment w:id="' + c.id + '" w:author="' + xml(who) + '" w:date="' + utcStamp(new Date(c.k.ts || now || Date.now())) + '" w:initials="' + xml(ini) + '">' +
+        (c.prefix + c.k.text).split('\n').map((l, i) => '<w:p><w:pPr><w:pStyle w:val="Kommentartext"/></w:pPr>' + (i === 0 ? '<w:r><w:rPr><w:rStyle w:val="Kommentarzeichen"/></w:rPr><w:annotationRef/></w:r>' : '') + '<w:r>' + wText(l) + '</w:r></w:p>').join('') + '</w:comment>';
+    }).join('') + '</w:comments>' : '';
     const sect = '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1418" w:right="1418" w:bottom="1418" w:left="1418" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr>';
     const doc = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document ' + W + '><w:body>' + body.join('') + sect + '</w:body></w:document>';
     const ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -174,6 +231,7 @@
       '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
       '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
       '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>' +
+      (comXml ? '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>' : '') +
       '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
       '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>';
     const rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
@@ -182,19 +240,20 @@
       '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>';
     const docRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
-      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>';
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>' +
+      (comXml ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>' : '') + '</Relationships>';
     const settings = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings ' + W + '><w:defaultTabStop w:val="709"/><w:autoHyphenation/><w:characterSpacingControl w:val="doNotCompress"/></w:settings>';
-    const t = utcStamp(now || new Date());
     const core = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
       '<dc:title>' + xml(book.title) + '</dc:title><dc:creator>' + xml(book.author || '') + '</dc:creator><dc:language>' + book.lang + '</dc:language>' +
       '<dcterms:created xsi:type="dcterms:W3CDTF">' + t + '</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">' + t + '</dcterms:modified></cp:coreProperties>';
     const app = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Wortwerk</Application></Properties>';
     const z = { '[Content_Types].xml': enc(ct), '_rels/.rels': enc(rels), 'word/document.xml': enc(doc), 'word/styles.xml': enc(stylesXml(book.font)),
       'word/settings.xml': enc(settings), 'word/_rels/document.xml.rels': enc(docRels), 'docProps/core.xml': enc(core), 'docProps/app.xml': enc(app) };
+    if (comXml) z['word/comments.xml'] = enc(comXml);
     return fflate.zipSync(z, { level: 6, mtime: now || new Date() });
   }
 
-  const api = { buildEpub, buildDocx, uuid, xml, CSS };
+  const api = { buildEpub, buildDocx, uuid, xml, CSS, anchorComments, wRunsC };
   root.WWExport = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

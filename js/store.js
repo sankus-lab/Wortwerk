@@ -167,6 +167,7 @@
     const chs = data.chapters && data.chapters.length ? data.chapters : [{ title: 'Erstes Kapitel', html: '' }];
     for (const c of chs) {
       const h = await this._newChapter(pid, c.title, c.html || '', c.status, c.notes);
+      if (Array.isArray(c.kommentare) && c.kommentare.length) await this.updateChapter(h.id, { kommentare: c.kommentare });
       meta.order.push(h.id);
     }
     await this.set('p_' + pid, meta);
@@ -275,6 +276,7 @@
       if (!h) throw new Error('Kapitel nicht gefunden');
       const safe = {};
       ['title', 'status', 'notes', 'summary', 'summaryHash', 'summaryTs'].forEach(k => { if (k in patch) safe[k] = patch[k]; });
+      if ('kommentare' in patch) safe.kommentare = C.cleanComments(patch.kommentare);
       Object.assign(h, safe);
       await this.set('c_' + cid, h);
       const d = Object.assign({}, h); delete d.content; return d;
@@ -493,7 +495,7 @@
     const chapters = [];
     for (const id of m.order) {
       const r = await this.loadChapter(id);
-      chapters.push({ id, title: r.header.title, status: r.header.status, notes: r.header.notes, html: r.html || '' });
+      chapters.push({ id, title: r.header.title, status: r.header.status, notes: r.header.notes, html: r.html || '', kommentare: r.header.kommentare || [] });
     }
     const notes = await this.listNotes(pid);
     const memory = await this.listMemory(pid);

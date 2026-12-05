@@ -48,6 +48,8 @@
     <button class="ico" id="readBtn" title="Vorlesen (⌘⇧R)" aria-label="Vorlesen"><svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/></svg></button>
     <button class="ico" id="satzBtn" title="Buchsatz und PDF (⌘⇧B)" aria-label="Buchsatz und PDF"><svg viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/></svg></button>
     <button class="ico" id="coverBtn" title="Umschlag gestalten (⌘⇧U)" aria-label="Umschlag gestalten"><svg viewBox="0 0 24 24"><rect x="5.5" y="3.5" width="13" height="17" rx="1.5"/><path d="M9 8h6M9 11h6M9 17h3"/></svg></button>
+    <button class="ico" id="komBtn" title="Kommentar zur Auswahl (⌥⌘A)" aria-label="Kommentar"><svg viewBox="0 0 24 24"><path d="M5 5.5h14v10H11l-4 3.5v-3.5H5z"/></svg></button>
+    <button class="ico" id="pagesBtn" title="Seitenansicht ein/aus" aria-label="Seitenansicht ein/aus"><svg viewBox="0 0 24 24"><rect x="5.5" y="3.5" width="13" height="7.5" rx="1"/><rect x="5.5" y="13" width="13" height="7.5" rx="1"/></svg></button>
     <button class="ico" id="findBtn" title="Suchen und Ersetzen (⌘F)" aria-label="Suchen"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button>
     <button class="ico" id="focusBtn" title="Fokusmodus (⌘⇧F)" aria-label="Fokusmodus"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     <button class="ico" id="asideBtn" title="Werkzeuge (⌘⇧E)" aria-label="Werkzeuge"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M15 4.5v15"/></svg></button>
@@ -88,6 +90,8 @@
       <button class="ico" id="findClose" aria-label="Suche schliessen"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <article class="sheet" id="sheet">
+      <div class="pgs" id="pgs" aria-hidden="true"></div>
+      <div class="komcol hidden" id="komCol" aria-label="Kommentare"></div>
       <input class="ch-title" id="chTitle" aria-label="Kapiteltitel" autocomplete="off">
       <div class="ch-meta">
         <span id="chWords"></span>
@@ -97,7 +101,13 @@
       </div>
       <div id="editor" contenteditable="true" spellcheck="true" lang="de-CH" data-ph="Hier beginnt dein Kapitel …" aria-label="Manuskript"></div>
     </article>
+    <div class="pagenav hidden" id="pageNav" role="navigation" aria-label="Seiten">
+      <button class="ico" id="pgPrev" aria-label="Vorherige Seite"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+      <button class="pgnum" id="pgNum" title="Seitenübersicht (⌥⌘J)">Seite 1 von 1</button>
+      <button class="ico" id="pgNext" aria-label="Nächste Seite"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+    </div>
   </main>
+  <div class="inpop hidden" id="inpop" role="dialog" aria-label="Hinweis zur Textstelle"></div>
 
   <aside class="aside" id="aside" aria-label="Werkzeuge">
     <div class="tabs" role="tablist" id="tabs">
@@ -159,6 +169,7 @@
 <script src="js/pruefung.js"></script>
 <script src="js/export.js"></script>
 <script src="js/cover.js"></script>
+<script src="js/live.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
